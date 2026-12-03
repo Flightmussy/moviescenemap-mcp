@@ -11,12 +11,17 @@
  * atlas-compact.json the site already deploys under /data/. Read-only; no
  * sessions, no auth, CORS open (facts from Wikidata, CC0).
  *
- * Spec: modelcontextprotocol.io, protocol revisions 2024-11-05, 2025-03-26,
- * 2025-06-18 and 2025-11-25 (the client's version is echoed when it is one of
- * these, else the newest is offered).
+ * Spec: modelcontextprotocol.io. TWO ERAS ON ONE ENDPOINT (the spec's "dual-era" server, since 1.4.0):
+ *   - the handshake revisions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25: a client opens with
+ *     `initialize` (its version is echoed when it is one of these, else 2025-11-25 is offered) and is answered
+ *     exactly as before 1.4.0, byte for byte;
+ *   - revision 2026-07-28, which has no handshake and no session: every request names its version and the
+ *     client's capabilities in `params._meta`, HTTP mirrors version, method and tool name into headers, a client
+ *     may ask `server/discover` first, and every result says `resultType`. See "Revision 2026-07-28" below.
  *   POST /mcp  JSON-RPC request  → application/json response
  *   POST /mcp  notification      → 202 empty
- *   POST /mcp  with an MCP-Protocol-Version header this server does not speak → 400
+ *   POST /mcp  naming a version this server does not speak → 400, UnsupportedProtocolVersion (-32022) with the
+ *              list of the versions it does speak
  *   GET/DELETE /mcp              → 405 (no server-initiated streams)
  *
  * DIRECTORY READINESS (2026-11-05, the maker: "make it 100% proper"). Claude's
@@ -81,6 +86,35 @@ const SERVER_ICONS = [
 // this server does not offer (tasks, elicitation, sampling with tools, OAuth).
 const PROTOCOLS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 const LATEST = '2025-11-25'
+/**
+ * Revision 2026-07-28 (final on 28 July 2026; read 3 Dec 2026: the changelog, Versioning and Compatibility,
+ * Streamable HTTP, Discovery, Caching). What it asks of a stateless, read only, tools only server, all of it here:
+ *   - no `initialize`: a request carries `params._meta["io.modelcontextprotocol/protocolVersion"]` and
+ *     `["io.modelcontextprotocol/clientCapabilities"]`; one that lacks either is refused with -32602 (HTTP 400);
+ *   - HTTP: the header MCP-Protocol-Version must equal the version in `_meta`, Mcp-Method the method, and for
+ *     tools/call Mcp-Name the tool's name (plain, or `=?base64?…?=`); a missing or differing header is refused
+ *     with HeaderMismatch, -32020 (HTTP 400);
+ *   - a version this server does not speak: UnsupportedProtocolVersion, -32022 (HTTP 400), whose `data` lists the
+ *     versions it does speak. That body is what tells a client of both eras that this server is of both;
+ *   - `server/discover` MUST be answered: the versions, the capabilities, the instructions;
+ *   - an unknown method: -32601 with HTTP 404 (`ping` among them: this revision has none);
+ *   - every result carries `resultType: "complete"`, the server's name and version in `_meta`, and for
+ *     `server/discover` and `tools/list` the caching hints `ttlMs` and `cacheScope`.
+ * Why (3 Dec 2026, press/verify/2026-12-03-search-after-hotfixes/README.md section 3c): the newer clients try this
+ * revision first. Until 1.4.0 this server answered them 400 with a message they do not know, about one in four of
+ * Claude's requests, and they fell back to `initialize`. A client that drops the fallback would not get in at all.
+ */
+const MODERN = new Set(['2026-07-28'])
+/** Every version this server speaks, newest first: the answer to `server/discover` and to a version it does not speak. */
+const SUPPORTED = [...MODERN, ...PROTOCOLS]
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion'
+const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
+const META_SERVER = 'io.modelcontextprotocol/serverInfo'
+/** How long a client may keep `server/discover` and `tools/list` (the tools change with a release of this file,
+ *  the counts in their descriptions with a build of the site): an hour, for anyone (nothing here is a user's own). */
+const TTL_MS = 3_600_000
+const ERR_HEADER_MISMATCH = -32020
+const ERR_UNSUPPORTED_VERSION = -32022
 // 1.1.0 (2026-08-21): place records carry the photograph's author and licence
 // when atlas-compact.json ships `photoCredits` (scripts/fetch-photo-credits.mjs).
 // 1.2.0 (2026-11-05): the name Movie Scene Map, tool annotations, structuredContent,
@@ -90,8 +124,28 @@ const LATEST = '2025-11-25'
 // 1.2.2 (2026-11-05): a production gets a page link only when the site has that page (livePage).
 // 1.2.3 (2026-11-05): tool descriptions are plain facts, with no instruction to the model, no other tool's
 // name and no dash (Claude's directory policy); that guidance lives in the instructions.
+// 1.2.4 (in the source since 2026-11-29, released with the next site build at the owner's word): the count
+// recorded_at_country_level_only is the productions NO source places finer than a country (it was every production
+// for which Wikidata alone names only a country, three of four of which Wikipedia or a published source places);
+// wikidata_country_level_only gives that older figure with its split; a countries_only note that fits the
+// production; and the count of places the site holds from published sources (published_places_on_site), which no
+// tool returns yet. No tool, argument or description changed. NEVER RELEASED: 1.3.0 below took its place the same day.
+// 1.3.0 (in the source since 2026-11-29, released with the next site build at the owner's word; his answer to
+// "should the data service also return the places that published sources name?": "yes"): where_was_it_filmed
+// returns those places in published_places, each with the sources that name it (publisher, kind of record, link,
+// date); what_was_filmed_here returns the productions such a source puts at the place in
+// filmed_here_per_published_sources; a place carries productions_per_published_sources; get_statistics counts the
+// stream. The two tools' descriptions each gained one sentence of fact, and the instructions say how to quote such
+// a place ("per" its publisher). 1.2.4's fields published_places_on_site and "This tool does not return them" are
+// gone with it; no client ever saw them. NEVER RELEASED on its own: 1.4.0 below carries it.
+// 1.4.0 (in the source since 2026-12-03, released at the owner's word; his "Yes, prepare it" of that day): protocol
+// revision 2026-07-28 beside the four handshake revisions (see MODERN above). No tool, argument or description
+// changed, and a client that opens with `initialize` is answered byte for byte as by 1.3.0 except for this number.
+// One answer changed for every client: a version header this server does not speak now draws
+// UnsupportedProtocolVersion (-32022) with the list of versions in `data`, where it drew -32600 with the list in
+// the message.
 // Keep equal to "version" in mcp/server.json: the registry keys on it.
-const VERSION = '1.2.3'
+const VERSION = '1.4.0'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -233,6 +287,20 @@ const wikiEvidenceHref = (t) => {
   // `#`, `%` and `?` cannot travel raw inside a fragment — the hand copy of
   // fragmentOf() in src/data/locationsCore.ts; keep the two in step.
   return `${t.wiki}#${fragmentOf(t.wikiSection)}`
+}
+
+/**
+ * What a filled `countries_only` list means for THIS production. Until 1.2.4 one sentence stood under every such
+ * list, "They are not pinned, and nothing finer is known", also above a list of places from Wikipedia in the same
+ * answer and for a production a published source places. The list itself has not changed: it is what Wikidata
+ * records too coarsely to put on a map.
+ */
+function countriesOnlyNote(t) {
+  const base = 'Wikidata records the production in these places at a resolution too coarse to put on a map, so they are not pinned.'
+  if (t.wikiLocations.length) return `${base} Finer places come from Wikipedia: see wiki_places.`
+  if (t.publishedPlaces.length) return `${base} Finer places come from published sources: see published_places.`
+  if (t.locations.length) return `${base} The places listed above are all that is recorded more finely.`
+  return `${base} No source this atlas reads names anything finer.`
 }
 
 /** A game, an anime or a manga is SET here; everything else was FILMED here. The
@@ -414,6 +482,12 @@ function loadData() {
       // `@de:Drehorte` claim can link the section it cites.
       wikiArticles: tc.wa !== undefined ? (r[tc.wa] ?? null) : null,
       series: tc.sx === undefined ? [] : (r[tc.sx] ?? []).map((i) => seriesTable[i]).filter(Boolean),
+      // The real places a drawn work's setting was modelled on (`ml`). This server returns none of them; the
+      // column is read only so that a published source's pin on such a pair is not counted as a new place below.
+      modelLocationIdx: tc.ml !== undefined ? (r[tc.ml] ?? []) : [],
+      // The places a published source names for this production that no other evidence carries, each with the
+      // sources that name it: [{ loc, sources }] (set below).
+      publishedPlaces: [],
     }
   })
 
@@ -428,12 +502,53 @@ function loadData() {
   for (const loc of locations) {
     loc.titles = loc.titleIdx.map((i) => titles[i]).filter(Boolean)
     loc.wikiTitles = loc.wikiTitleIdx.map((i) => titles[i]).filter(Boolean)
+    // The productions a published source puts here and no other evidence does: [{ title, sources }] (set below).
+    loc.publishedTitles = []
     loc.tier = tierOf(starOf(loc))
   }
   for (const t of titles) {
     t.locations = t.locationIdx.map((i) => locations[i]).filter(Boolean)
     t.wikiLocations = t.wikiLocationIdx.map((i) => locations[i]).filter(Boolean)
   }
+
+  /**
+   * The places published sources name (the block `verified` of the data file: newspapers, film offices, archives,
+   * city filming permits, single sentences of Wikipedia; scripts/build-data-files.mjs writes it, and the rule here
+   * is `applyVerified` in src/data/verified.ts). Until 1.2.4 this server never read the block, so a production the
+   * site places through such a source was counted by get_statistics as one no source can place, and
+   * where_was_it_filmed said of it "nothing finer is known": Pietà, which the Korean Film Archive places, answered
+   * so on 29 Nov 2026. 1.2.4 counted the places; since 1.3.0 the tools return them (the owner's "yes" of 29 Nov
+   * 2026), each with the sources that name it. The block holds no quoted sentence (the data file is offered as CC0
+   * and a sentence is its publisher's words) and no source whose terms a CC0 file cannot pass on (some cities'
+   * filming permits): what is returned is the publisher, the kind of record, its link and its date, which are facts.
+   */
+  const rowOfPlace = new Map(locations.map((l, i) => [l.qid, i]))
+  const titleOfQid = new Map(titles.map((t) => [t.qid, t]))
+  const verifiedSources = raw.verified?.sources ?? []
+  const pairAt = new Map()
+  for (const pin of raw.verified?.pins ?? []) {
+    const t = titleOfQid.get(pin.work)
+    const li = rowOfPlace.get(pin.place)
+    if (!t || li === undefined) continue
+    // A pair another evidence stream already carries is that stream's place, as on the site. `over` marks a pair
+    // whose Wikipedia link is a refused one, which the data file no longer holds.
+    if (t.locationIdx.includes(li) || (t.wikiLocationIdx.includes(li) && !pin.over) || t.modelLocationIdx.includes(li)) continue
+    const sources = (pin.src ?? []).map((i) => verifiedSources[i]).filter(Boolean)
+    const pair = `${pin.work}|${pin.place}`
+    const had = pairAt.get(pair)
+    // The same pair on a second line of the file: one place, with every source that names it, each once.
+    if (had) {
+      for (const s of sources) if (!had.includes(s)) had.push(s)
+      continue
+    }
+    pairAt.set(pair, sources)
+    t.publishedPlaces.push({ loc: locations[li], sources })
+    locations[li].publishedTitles.push({ title: t, sources })
+  }
+  // In the order every other list of this server has: a production's places by fame, a place's productions by how
+  // widely Wikipedia covers them.
+  for (const t of titles) if (t.publishedPlaces.length > 1) t.publishedPlaces.sort((a, b) => a.loc.rank - b.loc.rank)
+  for (const loc of locations) if (loc.publishedTitles.length > 1) loc.publishedTitles.sort((a, b) => (b.title.sitelinks || 0) - (a.title.sitelinks || 0))
 
   descriptions = raw.descriptions ?? { locations: {}, titles: {} }
   photoCredits = raw.photoCredits ?? {}
@@ -547,11 +662,43 @@ function placeBrief(loc) {
         }
       : {}),
     productions: loc.titleCount,
+    // A place only a published source reaches has no statement, so `productions` is 0 for it: this says what it has.
+    ...(loc.publishedTitles.length ? { productions_per_published_sources: loc.publishedTitles.length } : {}),
     fame_rank: loc.rank,
     fame_tier: loc.tier,
     page: `${SITE_URL}/locations/${loc.slug}/`,
   }
 }
+/**
+ * A published source, as it stands beside the place or the production it names: who published it, what kind of
+ * record it is, where to read it. `recorded_as` is the spot in the record's own words (a permit's address, an
+ * archive's line), in the record's language. No sentence is quoted: the data file carries none.
+ */
+function sourceBrief(s) {
+  return {
+    publisher: s.publisher,
+    kind:
+      s.kind === 'permit'
+        ? s.list
+          ? 'film office record'
+          : 'city filming permit'
+        : s.kind === 'archive'
+          ? 'film archive record'
+          : // A sentence of Wikipedia that was read one by one and entered as a source (37 of 4,836 sources on
+            // 29 Nov 2026, most of them the production's article in another language edition).
+            /^https:\/\/[a-z-]+\.wikipedia\.org\//.test(s.url ?? '')
+            ? 'Wikipedia article'
+            : 'published page',
+    url: s.url,
+    ...(s.date ? { date: s.date } : {}),
+    ...(s.lang ? { language: s.lang } : {}),
+    ...(s.where ? { recorded_as: s.where } : {}),
+    ...((s.n ?? 1) > 1 ? { records: s.n } : {}),
+  }
+}
+/** What every answer that lists such places or productions says of them. ⚠ Never "not from Wikipedia": a few of
+ *  these sources ARE a Wikipedia article, read one by one (see sourceBrief); each source says what it is. */
+const PUBLISHED_SOURCES_WORDS = 'published sources (newspapers and trade papers, film offices, film archives, city filming permits, and a few sentences of Wikipedia read one by one)'
 function placeFull(loc) {
   const credit = loc.imgKey ? photoCredits[loc.imgKey] : null
   return {
@@ -640,7 +787,7 @@ const TOOLS = [
     description:
       'Returns every place recorded for a film, series, game, anime or manga, with coordinates, plus the countries recorded too coarsely to place. Covers {{FILMS}} productions across {{LOCATIONS}} places. ' +
       'Films and series are placed where they were filmed (Wikidata P915). Video games, anime and manga are filmed nowhere, so they are placed where they are set (P840); the `relation` field of each record says which. ' +
-      'A filled `countries_only` list means Wikidata records the production in those countries without a finer place. Places named only in the production\'s own Wikipedia article come in separate fields prefixed `wiki_`. The data records that a production was filmed at a place, not which scene was shot there.',
+      'A filled `countries_only` list means Wikidata records the production in those countries without a finer place. Places named only in the production\'s own Wikipedia article come in separate fields prefixed `wiki_`. Places that only a published source names (such as a newspaper, a film office, a film archive or a city filming permit) come in `published_places`, each with its source. The data records that a production was filmed at a place, not which scene was shot there.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -692,9 +839,22 @@ const TOOLS = [
           ? `These ${t.wikiLocations.length} places come from Wikipedia — ${wikiEvidencePhrase(t)} — NOT from Wikidata statements: weaker evidence, listed apart. ${isGame(t) ? `They are where the ${MEDIUM_LABEL[t.kind]} is SET, not where anything was filmed. ` : ''}Source: ${wikiEvidenceHref(t) ?? 'the article'}. Say "per Wikipedia" when you quote one.`
           : undefined,
         countries_only: t.regions,
-        countries_only_note: t.regions.length
-          ? 'Wikidata records the production in these places at a resolution too coarse to put on a map. They are not pinned, and nothing finer is known.'
-          : undefined,
+        countries_only_note: t.regions.length ? countriesOnlyNote(t) : undefined,
+        // The places only a published source names (see loadData), each with the sources that name it. A third
+        // list, never merged with the statements or with Wikipedia's places: the evidence is another kind.
+        ...(t.publishedPlaces.length
+          ? {
+              published_places_total: t.publishedPlaces.length,
+              published_places: t.publishedPlaces.slice(0, limit).map(({ loc, sources }) => ({ ...placeBrief(loc), sources: sources.map(sourceBrief) })),
+              published_places_note: `${
+                t.publishedPlaces.length === 1
+                  ? `This place comes from ${PUBLISHED_SOURCES_WORDS}: a third list, apart from the Wikidata statements in "places" and from "wiki_places". Its "sources" name who published it and where to read it.`
+                  : `These ${t.publishedPlaces.length} places come from ${PUBLISHED_SOURCES_WORDS}: a third list, apart from the Wikidata statements in "places" and from "wiki_places". Each one's "sources" name who published it and where to read it.`
+              } ${isGame(t) ? `They are where the ${MEDIUM_LABEL[t.kind]} is SET, not where anything was filmed. ` : ''}No sentence is quoted here; the production's page on the site shows the record. Say "per" the publisher when you quote one${
+                t.publishedPlaces.length > limit ? `. The list is cut at ${limit}: ask with a larger limit for the rest` : ''
+              }.`,
+            }
+          : {}),
         wikipedia: t.wiki,
         wikidata: `https://www.wikidata.org/wiki/${t.qid}`,
         ...pageField(t),
@@ -744,7 +904,7 @@ const TOOLS = [
     name: 'what_was_filmed_here',
     title: 'What was filmed at a place',
     description:
-      'Returns everything recorded as made at a place, most widely covered first. Takes the place as a slug (e.g. "skellig-michael") or as a name. Each result carries a `relation` field, because a video game, an anime or a manga tied to a place is set there, not filmed there.',
+      'Returns everything recorded as made at a place, most widely covered first. Takes the place as a slug (e.g. "skellig-michael") or as a name. Each result carries a `relation` field, because a video game, an anime or a manga tied to a place is set there, not filmed there. Productions that only a published source places there (such as a newspaper, a film office, a film archive or a city filming permit) come in `filmed_here_per_published_sources`, each with its source.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -773,6 +933,14 @@ const TOOLS = [
         wikipedia_evidence_note: loc.wikiTitles.length
           ? 'The productions in filmed_here_per_wikipedia are placed here only by their own English Wikipedia article, not by a Wikidata statement — weaker evidence, kept apart. A game or an anime among them is SET here, not filmed here; check its "relation" field. Say "per Wikipedia" when you quote one.'
           : undefined,
+        /* The productions only a published source puts here (see loadData), each with the sources that say so. */
+        ...(loc.publishedTitles.length
+          ? {
+              filmed_here_per_published_sources_total: loc.publishedTitles.length,
+              filmed_here_per_published_sources: loc.publishedTitles.slice(0, limit).map(({ title, sources }) => ({ ...titleBrief(title), sources: sources.map(sourceBrief) })),
+              published_sources_note: `The productions in filmed_here_per_published_sources are placed here by ${PUBLISHED_SOURCES_WORDS}: a third list, apart from the Wikidata statements in "filmed_here" and from "filmed_here_per_wikipedia". Each one's "sources" name who published it and where to read it. No sentence is quoted here; the production's page on the site shows the record. Say "per" the publisher when you quote one.`,
+            }
+          : {}),
         /* Third stream, third note. It rides on the same list rather than a
          * separate one, so the warning has to name the rows it applies to. */
         source_work_note: shown.some((t) => t.originWork)
@@ -938,11 +1106,41 @@ const TOOLS = [
       const byKind = { film: 0, tv: 0, game: 0, anime: 0, manga: 0 }
       const byCategory = {}
       const byCountry = new Map()
-      let countryOnly = 0
+      // Productions for which Wikidata itself names only a country or a region, and what became of them. Until
+      // 1.2.4 the whole group was returned as "recorded at country level only ... never pinned", which was false
+      // for three of four of them: a sentence of Wikipedia or a published source places those, and the site pins
+      // them under that label (measured on the source of 29 Nov 2026: 3,302, of which 2,487 by Wikipedia and 79
+      // by a published source). The figure is now the productions NO source places finer than a country.
+      let wikidataCountryOnly = 0
+      let placedByWikipedia = 0
+      let placedByPublished = 0
+      const countryOnlyTitles = []
       for (const t of titles) {
         byKind[t.kind] = (byKind[t.kind] || 0) + 1
-        if (!t.locations.length && t.regions.length) countryOnly++
+        if (t.locations.length || !t.regions.length) continue
+        wikidataCountryOnly++
+        if (t.wikiLocations.length) placedByWikipedia++
+        else if (t.publishedPlaces.length) placedByPublished++
+        else countryOnlyTitles.push(t)
       }
+      // The stream of published sources as a whole (1.3.0): how many productions it places, how many of them it
+      // alone places, and how many pairs of a production and a place it adds.
+      let publishedProductions = 0
+      let publishedOnly = 0
+      let publishedPairs = 0
+      for (const t of titles) {
+        if (!t.publishedPlaces.length) continue
+        publishedProductions++
+        publishedPairs += t.publishedPlaces.length
+        if (!t.locations.length && !t.wikiLocations.length) publishedOnly++
+      }
+      const countryOnly = countryOnlyTitles.length
+      // The examples are read from the data on every call: a sentence that names a film goes stale with the next
+      // harvest (the two that stood here, Gladiator and Casablanca, both carry places today).
+      const countryOnlyExamples = [...countryOnlyTitles]
+        .sort((a, b) => (b.sitelinks || 0) - (a.sitelinks || 0))
+        .slice(0, 2)
+        .map((t) => `${t.name}${t.year ? ` (${t.year})` : ''}: ${t.regions.slice(0, 3).join(', ')}`)
       for (const loc of locations) {
         byCategory[loc.category] = (byCategory[loc.category] || 0) + 1
         if (loc.country) {
@@ -980,8 +1178,17 @@ const TOOLS = [
           .sort((a, b) => b.locations - a.locations)
           .slice(0, 10),
         recorded_at_country_level_only: countryOnly,
-        recorded_at_country_level_note:
-          'Productions Wikidata places only by country, with nothing finer. They are listed on the site as text and never pinned. Gladiator is Malta and Morocco and nothing more; Casablanca resolves to California.',
+        recorded_at_country_level_note: `Productions no source places finer than a country or a region: Wikidata records only that for them, and neither a sentence of Wikipedia nor a published source names a place. They are listed on the site as text and never pinned.${
+          countryOnlyExamples.length ? ` The best known: ${countryOnlyExamples.join('; ')}.` : ''
+        }`,
+        wikidata_country_level_only: wikidataCountryOnly,
+        wikidata_country_level_note: `Wikidata itself records only a country or a region for ${wikidataCountryOnly.toLocaleString('en-US')} productions. ${placedByWikipedia.toLocaleString('en-US')} of them are placed by Wikipedia and ${placedByPublished.toLocaleString('en-US')} by a published source (a newspaper, a film office, an archive, a city filming permit); the site pins those under that label. The other ${countryOnly.toLocaleString('en-US')} are the figure recorded_at_country_level_only.`,
+        placed_by_published_sources: {
+          productions: publishedProductions,
+          productions_placed_by_them_alone: publishedOnly,
+          places_added: publishedPairs,
+          note: `Places that only ${PUBLISHED_SOURCES_WORDS} name: ${publishedPairs.toLocaleString('en-US')} pairs of a production and a place, for ${publishedProductions.toLocaleString('en-US')} productions, ${publishedOnly.toLocaleString('en-US')} of which no Wikidata statement and no Wikipedia article places. An answer lists them apart, each with its source. Sources whose terms do not allow passing their data on are left out here and shown on the site only.`,
+        },
         busiest_locations: busiest.map(brief),
         most_famous_location: brief(locations[0]),
         open_data: `${SITE_URL}/data/`,
@@ -993,25 +1200,20 @@ const TOOLS = [
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
 
 /* ── JSON-RPC dispatch ────────────────────────────────────────────────────── */
-function handleRpc(msg) {
-  const { method, params, id } = msg
-  if (method === 'initialize') {
-    const asked = params?.protocolVersion
-    return {
-      protocolVersion: PROTOCOLS.has(asked) ? asked : LATEST,
-      capabilities: { tools: {} },
-      // `description`, `websiteUrl` and `icons` arrived with 2025-11-25; a client on
-      // an older revision ignores fields it does not know.
-      serverInfo: {
-        name: 'moviescenemap',
-        title: 'Movie Scene Map',
-        version: VERSION,
-        description:
-          'Where films and television series were filmed, and where video games, anime and manga are set: real places from Wikidata, read only.',
-        websiteUrl: SITE_URL,
-        icons: SERVER_ICONS,
-      },
-      instructions:
+/** Who answers: in the `initialize` result of a handshake revision, and in every result's `_meta` and the
+ *  `server/discover` result of 2026-07-28. `description`, `websiteUrl` and `icons` arrived with 2025-11-25; a
+ *  client on an older revision ignores fields it does not know. */
+const serverInfo = () => ({
+  name: 'moviescenemap',
+  title: 'Movie Scene Map',
+  version: VERSION,
+  description:
+    'Where films and television series were filmed, and where video games, anime and manga are set: real places from Wikidata, read only.',
+  websiteUrl: SITE_URL,
+  icons: SERVER_ICONS,
+})
+/** How to use the tools and how to quote the data: the same words for both eras. */
+const instructions = () =>
         // Counted, not asserted. Saying "2,623 real filming locations" would be
         // wrong by exactly the 121 region pins, which are the one thing on this
         // map that is not a filming location.
@@ -1020,8 +1222,11 @@ function handleRpc(msg) {
         `${titles.length.toLocaleString('en-US')} films, series and games across ${countryCount} countries. The backbone is ` +
         `"filming location" (P915) statements on Wikidata joined to each place's coordinates and Wikipedia article; some ` +
         `records additionally carry places named in the production's own English Wikipedia article, ALWAYS in fields ` +
-        `prefixed wiki_ and never merged with the statements: quote those as "per Wikipedia". Nothing is scraped from ` +
-        `listicles and nothing is generated. ` +
+        `prefixed wiki_ and never merged with the statements: quote those as "per Wikipedia". Places that only a ` +
+        `published source names (such as a newspaper or a trade paper, a film office, a film archive, a city filming permit) ` +
+        `come in published_places and filmed_here_per_published_sources, each with its sources beside it (publisher, ` +
+        `kind of record, link): quote those as "per" the publisher named there. Nothing is ` +
+        `scraped from listicles and nothing is generated. ` +
         `TWO RULES WHEN YOU QUOTE THIS DATA. (1) Video games, anime and manga are placed by where they are SET (P840), ` +
         `because they are filmed nowhere; every record carries a "relation" field saying "filmed at" or "set in", and ` +
         `calling such a place a filming location is a false claim. (2) This atlas records that a production filmed at a ` +
@@ -1030,27 +1235,66 @@ function handleRpc(msg) {
         `Use where_was_it_filmed for the main question, what_was_filmed_here for the inverse, locations_near for ` +
         `"what was filmed near me" (it takes coordinates, so geocode a place name first), search_productions to resolve ` +
         `a title you are unsure of and search_locations for places, top_locations and list_countries for coverage, and ` +
-        `get_statistics for aggregate claims. A production or a place links its page on ${SITE_URL} where the site has one.`,
+        `get_statistics for aggregate claims. A production or a place links its page on ${SITE_URL} where the site has one.`
+
+/** The tools as `tools/list` gives them, in the order of TOOLS (the same on every call, as 2026-07-28 asks). */
+const toolList = () =>
+  TOOLS.map(({ name, title, description, inputSchema }) => ({
+    name,
+    title,
+    description: description
+      .replace('{{FILMS}}', titles.length.toLocaleString('en-US'))
+      .replace('{{LOCATIONS}}', locations.length.toLocaleString('en-US')),
+    inputSchema,
+    annotations: { title, ...TOOL_HINTS },
+  }))
+
+/**
+ * One request, one answer. `modern` is true for a request of revision 2026-07-28 (the caller has checked its
+ * `_meta` and, over HTTP, its headers): the answer then says `resultType`, names the server in `_meta`, carries the
+ * caching hints where the revision asks for them, and an unknown method is marked for HTTP 404. For a handshake
+ * revision nothing here changed with 1.4.0.
+ */
+function handleRpc(msg, modern = false) {
+  const { method, params, id } = msg
+  if (modern) {
+    const complete = (result) => ({ resultType: 'complete', ...result, _meta: { [META_SERVER]: serverInfo() } })
+    if (method === 'server/discover')
+      return complete({ supportedVersions: SUPPORTED, capabilities: { tools: {} }, instructions: instructions(), ttlMs: TTL_MS, cacheScope: 'public' })
+    if (method === 'tools/list') {
+      freshData()
+      return complete({ tools: toolList(), ttlMs: TTL_MS, cacheScope: 'public' })
+    }
+    if (method === 'tools/call') {
+      const result = handleRpc(msg, false)
+      return result.__rpcError ? result : complete(result)
+    }
+    // `initialize` and `ping` are not methods of this revision; nor is anything this server does not offer.
+    return { __rpcError: { code: -32601, message: `Method not found: ${method}` }, __status: 404 }
+  }
+  if (method === 'initialize') {
+    const asked = params?.protocolVersion
+    return {
+      protocolVersion: PROTOCOLS.has(asked) ? asked : LATEST,
+      capabilities: { tools: {} },
+      serverInfo: serverInfo(),
+      instructions: instructions(),
     }
   }
   if (method === 'ping') return {}
   if (method === 'tools/list') {
     freshData()
-    return {
-      tools: TOOLS.map(({ name, title, description, inputSchema }) => ({
-        name,
-        title,
-        description: description
-          .replace('{{FILMS}}', titles.length.toLocaleString('en-US'))
-          .replace('{{LOCATIONS}}', locations.length.toLocaleString('en-US')),
-        inputSchema,
-        annotations: { title, ...TOOL_HINTS },
-      })),
-    }
+    return { tools: toolList() }
   }
   if (method === 'tools/call') {
-    const tool = TOOL_BY_NAME.get(params?.name)
-    if (!tool) return { __rpcError: { code: -32602, message: `Unknown tool: ${params?.name}` } }
+    // A name is a string or it is no name. JSON can put an object here whose
+    // toString is not a function, and writing that into a message throws: on
+    // 9 Nov 2026 one such request, outside every try, ended the process.
+    const toolName = typeof params?.name === 'string' ? params.name.slice(0, 80) : ''
+    const tool = TOOL_BY_NAME.get(toolName)
+    if (!tool) return { __rpcError: { code: -32602, message: `Unknown tool: ${toolName || '(no name)'}` } }
+    // The arguments are a few short fields; anything larger is not a question.
+    if (JSON.stringify(params?.arguments ?? {}).length > 4000) return { __rpcError: { code: -32602, message: 'Arguments too large' } }
     freshData()
     let out
     try {
@@ -1073,12 +1317,76 @@ function handleRpc(msg) {
  *  the same thing to clients that read them (spec 2025-06-18 onward). */
 const TOOL_HINTS = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 
+/* ── Which revision a request speaks (1.4.0) ──────────────────────────────── */
+/** A header value as its sender meant it: 2026-07-28 writes a name that is not plain ASCII as `=?base64?…?=`. */
+const headerValue = (v) => {
+  const s = String(v)
+  const m = /^=\?base64\?([A-Za-z0-9+/=]*)\?=$/.exec(s)
+  return m ? Buffer.from(m[1], 'base64').toString('utf8') : s
+}
+const refusal = (status, code, message, data) => ({ refuse: { status, error: data ? { code, message, data } : { code, message } } })
+const unsupportedVersion = (requested) =>
+  refusal(400, ERR_UNSUPPORTED_VERSION, 'Unsupported protocol version', { supported: SUPPORTED, requested: String(requested).slice(0, 40) })
+/**
+ * The era of one REQUEST (a message with a method and an id), and for revision 2026-07-28 whether it is well formed.
+ * `headers` are the HTTP request's headers, or null on stdio, where nothing is mirrored into headers.
+ * Returns `{ modern: false }` (a handshake revision: answered as before 1.4.0), `{ modern: true }` (a valid request of
+ * 2026-07-28) or `{ refuse: { status, error } }`. It never throws, whatever the request holds.
+ *
+ * The rules, in the order the specification gives them:
+ *   - `initialize` is the handshake, so it is of the handshake revisions whatever else it carries;
+ *   - a request that names no version in its body is of a handshake revision when its header names one of them or
+ *     is absent (2025-03-26 and older had no such header); a header that names 2026-07-28 over a body that does not
+ *     is malformed (-32602); any other header value is a version this server does not speak;
+ *   - a request that names a version in `_meta`: over HTTP the header must be there and say the same (-32020);
+ *     then the version must be one of ours (-32022 with the list); a handshake revision named this way is served
+ *     as one, since this server keeps no session; for 2026-07-28 the client's capabilities must be there (-32602)
+ *     and, over HTTP, Mcp-Method and for tools/call Mcp-Name must be there and say what the body says (-32020).
+ */
+function eraOf(msg, headers) {
+  if (msg.method === 'initialize') return { modern: false }
+  const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : null
+  const meta = params && params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : null
+  const named = meta ? meta[META_VERSION] : undefined
+  const header = headers ? headers['mcp-protocol-version'] : undefined
+  const missingVersion = () => refusal(400, -32602, `Invalid params: _meta["${META_VERSION}"] is required`)
+  if (named === undefined) {
+    if (msg.method === 'server/discover') return missingVersion()
+    if (header === undefined || PROTOCOLS.has(String(header))) return { modern: false }
+    return MODERN.has(String(header)) ? missingVersion() : unsupportedVersion(header)
+  }
+  if (typeof named !== 'string') return missingVersion()
+  if (headers) {
+    if (header === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the MCP-Protocol-Version header is missing')
+    if (String(header) !== named)
+      return refusal(400, ERR_HEADER_MISMATCH, `Header mismatch: MCP-Protocol-Version header value '${String(header).slice(0, 40)}' does not match body value '${named.slice(0, 40)}'`)
+  }
+  if (!MODERN.has(named)) return PROTOCOLS.has(named) ? { modern: false } : unsupportedVersion(named)
+  const caps = meta[META_CAPABILITIES]
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return refusal(400, -32602, `Invalid params: _meta["${META_CAPABILITIES}"] is required`)
+  if (headers) {
+    const method = headers['mcp-method']
+    if (method === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Method header is missing')
+    if (String(method) !== msg.method)
+      return refusal(400, ERR_HEADER_MISMATCH, `Header mismatch: Mcp-Method header value '${String(method).slice(0, 60)}' does not match body value '${String(msg.method).slice(0, 60)}'`)
+    if (msg.method === 'tools/call') {
+      const name = headers['mcp-name']
+      const inBody = typeof params.name === 'string' ? params.name : ''
+      if (name === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Name header is missing')
+      if (headerValue(name) !== inBody)
+        return refusal(400, ERR_HEADER_MISMATCH, `Header mismatch: Mcp-Name header value '${headerValue(name).slice(0, 80)}' does not match body value '${inBody.slice(0, 80)}'`)
+    }
+  }
+  return { modern: true }
+}
+
 /* ── HTTP transport (stateless streamable-http) ───────────────────────────── */
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
+  // Mcp-Method and Mcp-Name since 1.4.0: a browser client of 2026-07-28 sends them on every POST.
   'Access-Control-Allow-Headers':
-    'Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
+    'Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID',
   'Access-Control-Expose-Headers': 'Mcp-Protocol-Version, Mcp-Session-Id',
   'Access-Control-Max-Age': '86400',
 }
@@ -1128,28 +1436,38 @@ const server = createServer((req, res) => {
       return send(res, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Invalid Request' }, id: null })
 
     const hasId = msg.id !== undefined && msg.id !== null
-    // After initialize a client names the negotiated revision in this header on
-    // every request, and a server MUST answer 400 to one it does not speak
-    // (2025-06-18 onward). No header means a client older than the header, which
-    // the spec says to read as 2025-03-26: served as before.
-    const header = req.headers['mcp-protocol-version']
-    if (header !== undefined && msg.method !== 'initialize' && !PROTOCOLS.has(String(header)))
-      return send(res, 400, {
-        jsonrpc: '2.0',
-        error: { code: -32600, message: `Unsupported MCP-Protocol-Version: ${header}. Supported: ${[...PROTOCOLS].join(', ')}` },
-        id: hasId ? msg.id : null,
-      })
     const isNotification = typeof msg.method === 'string' && !hasId
     const isResponse = msg.method === undefined && (msg.result !== undefined || msg.error !== undefined)
+    // A message that asks for no answer: a client names its revision in the MCP-Protocol-Version header (2025-06-18
+    // onward), and a server MUST answer 400 to one it does not speak. No header means a client older than the
+    // header: served as before. (2026-07-28 defines no header rules for a notification beyond that.)
+    const header = req.headers['mcp-protocol-version']
+    if ((isNotification || isResponse) && header !== undefined && msg.method !== 'initialize' && !SUPPORTED.includes(String(header)))
+      return send(res, 400, { jsonrpc: '2.0', error: unsupportedVersion(header).refuse.error, id: null })
     if (isNotification || isResponse) return send(res, 202, undefined)
     if (typeof msg.method !== 'string' || !hasId)
       return send(res, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Invalid Request' }, id: null })
 
+    // A request: which revision it speaks and, for 2026-07-28, whether its `_meta` and its headers are in order.
+    const era = eraOf(msg, req.headers)
+    if (era.refuse) return send(res, era.refuse.status, { jsonrpc: '2.0', error: era.refuse.error, id: msg.id })
+
     const t0 = Date.now()
-    const result = handleRpc(msg)
+    // Whatever a request holds, it gets an answer: an error inside the
+    // dispatch is a JSON-RPC internal error, never the end of the process.
+    let result
+    try {
+      result = handleRpc(msg, era.modern)
+    } catch (e) {
+      log(`filmmap-mcp: ${String(msg.method).slice(0, 40)} failed: ${e?.message || e}`)
+      return send(res, 200, { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: msg.id ?? null })
+    }
     const took = Date.now() - t0
-    log(`filmmap-mcp: ${msg.method}${msg.params?.name ? ' ' + msg.params.name : ''} (${took}ms)`)
-    if (result && result.__rpcError) return send(res, 200, { jsonrpc: '2.0', error: result.__rpcError, id: msg.id })
+    // The revision is named after a request of 2026-07-28, so the journal shows how many clients have moved.
+    log(`filmmap-mcp: ${msg.method}${typeof msg.params?.name === 'string' ? ' ' + msg.params.name.slice(0, 80) : ''} (${took}ms)${era.modern ? ' 2026-07-28' : ''}`)
+    // 2026-07-28 answers an unknown method with HTTP 404 beside the JSON-RPC error (`__status`); every other
+    // JSON-RPC error of a request that was understood travels with 200, as before.
+    if (result && result.__rpcError) return send(res, result.__status ?? 200, { jsonrpc: '2.0', error: result.__rpcError, id: msg.id })
     return send(res, 200, { jsonrpc: '2.0', result, id: msg.id })
   })
 })
@@ -1186,9 +1504,20 @@ function handleStdioLine(line) {
   if (typeof msg.method !== 'string' || !hasId)
     return writeStdio({ jsonrpc: '2.0', error: { code: -32600, message: 'Invalid Request' }, id: null })
 
+  // Which revision the request speaks (1.4.0). On stdio nothing is mirrored into headers, so only the body is
+  // read: a client of both eras probes with `server/discover` and reads the answer.
+  const era = eraOf(msg, null)
+  if (era.refuse) return writeStdio({ jsonrpc: '2.0', error: era.refuse.error, id: msg.id })
+
   const t0 = Date.now()
-  const result = handleRpc(msg)
-  log(`filmmap-mcp: ${msg.method}${msg.params?.name ? ' ' + msg.params.name : ''} (${Date.now() - t0}ms)`)
+  let result
+  try {
+    result = handleRpc(msg, era.modern)
+  } catch (e) {
+    log(`filmmap-mcp: ${String(msg.method).slice(0, 40)} failed: ${e?.message || e}`)
+    return writeStdio({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: msg.id ?? null })
+  }
+  log(`filmmap-mcp: ${msg.method}${typeof msg.params?.name === 'string' ? ' ' + msg.params.name.slice(0, 80) : ''} (${Date.now() - t0}ms)${era.modern ? ' 2026-07-28' : ''}`)
   if (result && result.__rpcError) return writeStdio({ jsonrpc: '2.0', error: result.__rpcError, id: msg.id })
   writeStdio({ jsonrpc: '2.0', result, id: msg.id })
 }

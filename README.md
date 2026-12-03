@@ -23,9 +23,15 @@ It is listed in the [official MCP registry](https://registry.modelcontextprotoco
 as `com.moviescenemap/filming-locations` (the older entry, `com.thefilmmap/filming-locations`,
 points at the older address and the same server).
 
-**Protocol.** Revisions 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25; the
-client's revision is echoed when it is one of these, and an `MCP-Protocol-Version`
-header naming another one gets a 400. Every tool is annotated as read only
+**Protocol.** Two eras on one endpoint (since 1.4.0). The handshake revisions
+2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25: a client opens with
+`initialize` and its revision is echoed when it is one of these. And revision
+2026-07-28, which has no handshake: every request names its version and the
+client's capabilities in `params._meta`, HTTP mirrors the version, the method
+and the tool's name into the headers `MCP-Protocol-Version`, `Mcp-Method` and
+`Mcp-Name`, and `server/discover` lists the versions the server speaks. A
+version it does not speak gets a 400 with that list (error -32022). A client of
+the handshake revisions is answered as before. Every tool is annotated as read only
 (`readOnlyHint` true, `destructiveHint` false, `idempotentHint` true,
 `openWorldHint` false), and a successful call returns `structuredContent` beside
 the same object as JSON text.
@@ -64,7 +70,7 @@ This is the part worth reading before wiring it into anything that writes prose.
 
 **A place is not a scene.** P915 records that a production filmed at a place and stops there. Which scene was shot where is not in the data and must not be inferred from it.
 
-**Two kinds of evidence, never merged.** Most links are Wikidata statements. Some are places named in a production's English Wikipedia *Filming* section, or a setting category its editors filed it under; those arrive in their own fields, labelled with the exact article and section they were read from. Say "per Wikipedia" when you repeat one.
+**Three kinds of evidence, never merged.** Most links are Wikidata statements. Some are places named in a production's English Wikipedia *Filming* section, or a setting category its editors filed it under; those arrive in their own fields, labelled with the exact article and section they were read from. Say "per Wikipedia" when you repeat one. And since 1.3.0 some are places that only a published source names, such as a newspaper, a film office or a film archive: those arrive in `published_places` (for a production) and `filmed_here_per_published_sources` (for a place), each with its sources beside it (publisher, kind of record, link). Say "per" and the publisher when you repeat one.
 
 **A country is a name or a two letter ISO code.** `IT` means Italy and nothing
 else, `UK` is read as `GB`, and a whole country name matches only itself.
