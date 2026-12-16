@@ -145,7 +145,21 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // UnsupportedProtocolVersion (-32022) with the list of versions in `data`, where it drew -32600 with the list in
 // the message.
 // Keep equal to "version" in mcp/server.json: the registry keys on it.
-const VERSION = '1.4.0'
+// In the source since 12 Dec 2026, for the release that ships with the next build of the site (its number is set
+// then): the twelve kinds of place of the site (CATEGORIES below) in place of the eight groups, no fictional places
+// (the site moved their productions onto the real places they stand on), and three levels of fame, Iconic, Known
+// and Unknown, read per place from the data file (`tiers`), in the one order of places by the most famous scene
+// (`ranks`); the descriptions of search_locations and top_locations say so. A production that stands on a real place
+// through an invented one (Grand Theft Auto III on New York City, for Liberty City) says so in every answer that
+// pairs the two (`invented_setting`, `invented_setting_note`, from the data file's `invented`).
+// 1.5.0 (13 Dec 2026, the number of the release above, set with the build of that day): the area dots told as what
+// they are. The instructions no longer say the whole countries and regions "carry nothing but video-game settings"
+// (they carry films and series too since that build) and give their counts from the data; get_statistics counts the
+// films and series recorded only as a whole area as the films page does, and says they stand on the area's dot; a
+// production whose every place is an area dot carries `area_only_note`; an animated film or series is told as set,
+// not filmed (`isSet`, the data file's `dr`), as its page on the site tells it. Checked against the build of 13 Dec:
+// press/next-build-2026-12/search-check-2026-12-13/mcp-old-vs-new.md.
+const VERSION = '1.5.0'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -156,20 +170,27 @@ const log = (...a) => (STDIO ? console.error(...a) : console.log(...a))
  * build step and no TypeScript. Every value below is a copy; if one changes
  * there, change it here. The same trade the sibling atlases make.
  */
+// The twelve kinds since 12 Dec 2026 (scripts/place-kinds.mjs), each with the label its card shows.
 const CATEGORIES = {
-  studio: { label: 'Studios & sets', slug: 'studios' },
-  castle: { label: 'Castles & palaces', slug: 'castles' },
-  landmark: { label: 'Landmarks & buildings', slug: 'landmarks' },
-  street: { label: 'Streets & squares', slug: 'streets' },
-  nature: { label: 'Landscapes & nature', slug: 'landscapes' },
-  city: { label: 'Towns & cities', slug: 'towns' },
-  region: { label: 'Countries & regions', slug: 'regions' },
+  studio: { label: 'Studio', slug: 'studios' },
+  landmark: { label: 'Landmark', slug: 'landmarks' },
+  castle: { label: 'Castle', slug: 'castles' },
+  palace: { label: 'Palace', slug: 'palaces' },
+  nature: { label: 'Nature', slug: 'landscapes' },
+  street: { label: 'Street', slug: 'streets' },
+  square: { label: 'Square', slug: 'squares' },
+  neighbourhood: { label: 'Neighbourhood', slug: 'neighbourhoods' },
+  city: { label: 'City', slug: 'cities' },
+  town: { label: 'Town', slug: 'towns' },
+  country: { label: 'Country', slug: 'countries' },
+  region: { label: 'Region', slug: 'regions' },
   // Mirrors CATEGORY_META in src/data/locationsCore.ts and was missing until
   // 2026-08-30, which cost two things: `by_category` in get_statistics is built
   // from these keys, so 31 locations were absent from a breakdown that is meant
   // to account for all of them, and search_locations rejected `fiction` as an
   // unknown category while the atlas ships 31 of them and a /fictional/ hub.
-  fiction: { label: 'Fictional places', slug: 'fictional' },
+  // Gone again on 12 Dec 2026 with the fictional places themselves: the site links their productions to the real
+  // places they stand on, and holds no place of that kind.
 }
 const CATEGORY_KEYS = Object.keys(CATEGORIES)
 const CATEGORY_BY_ANY = new Map()
@@ -196,10 +217,15 @@ const MEDIUM_LABEL = { film: 'film', tv: 'series', game: 'video game', anime: 'a
  * boundary to `tierOf`, which now receives a language count, would band every
  * location in the atlas wrong and quietly.
  */
-const FALLBACK_TIERS = { iconic: 85, renowned: 60, notable: 38, deepcut: 0 }
+/*
+ * Three levels since 12 Dec 2026 (Iconic, Known, Unknown, under the keys iconic, renowned, deepcut): each place's
+ * level travels in the data file (`tiers`, an index into TIER_ORDER), worked out on the site from the one order of
+ * places by the most famous scene. The star rule below is only for a data file older than that.
+ */
+const TIER_ORDER = ['iconic', 'renowned', 'deepcut']
+const FALLBACK_TIERS = { iconic: 85, renowned: 60, deepcut: 0 }
 let tierCuts = FALLBACK_TIERS
-const tierOf = (star) =>
-  star >= tierCuts.iconic ? 'iconic' : star >= tierCuts.renowned ? 'renowned' : star >= tierCuts.notable ? 'notable' : 'deepcut'
+const tierOf = (star) => (star >= tierCuts.iconic ? 'iconic' : star >= tierCuts.renowned ? 'renowned' : 'deepcut')
 const starOf = (loc) => {
   let best = 0
   for (const t of loc.titles) if ((t.sitelinks ?? 0) > best) best = t.sitelinks ?? 0
@@ -307,6 +333,15 @@ function countriesOnlyNote(t) {
  *  single test, and it is the one thing in this file that must never drift: all
  *  three are drawn or rendered, so none was filmed anywhere. */
 const isGame = (t) => t.kind === 'game' || t.kind === 'anime' || t.kind === 'manga'
+/**
+ * SET here, not filmed here: a game, an anime or a manga, and since 13 Dec 2026 an animated film or series too (the
+ * data file's `dr` column, 80 films and series on the build of that day). The site's own pages have told such a film
+ * as set since 12 Dec ("an animated film is drawn and filmed nowhere, so this is the only kind of location it has"),
+ * while this program still answered that Happy Feet was "filmed at" Antarctica and Hotel Transylvania at
+ * Transylvania. One test for the claim a record makes; `isGame` stays the test of the medium (its page's address,
+ * its label, the kinds a search can ask for).
+ */
+const isSet = (t) => isGame(t) || t.drawn === true
 
 /** The URL segment for a production, which is per MEDIUM rather than per claim:
  *  /game/, /anime/, /manga/ and /film/ are four different namespaces. */
@@ -318,7 +353,7 @@ const pageSegment = (t) =>
  * quotes one of these must say so, which is why the value spells it out rather
  * than hiding behind a separate boolean.
  */
-const relationOf = (t) => (t.originWork ? 'set in, per its source work' : isGame(t) ? 'set in' : 'filmed at')
+const relationOf = (t) => (t.originWork ? 'set in, per its source work' : isSet(t) ? 'set in' : 'filmed at')
 
 /**
  * The first sentence of a set-in record's note, per medium.
@@ -334,7 +369,11 @@ const setInIntro = (t) =>
     ? 'This is a video game, which is rendered rather than filmed.'
     : t.kind === 'anime'
       ? 'This is an anime, which is drawn.'
-      : 'This is a manga, which is drawn.'
+      : t.kind === 'manga'
+        ? 'This is a manga, which is drawn.'
+        : t.kind === 'tv'
+          ? 'This is an animated series, which is drawn.'
+          : 'This is an animated film, which is drawn.'
 
 /** The caveat that has to travel with a source-work record, wherever it lands. */
 const sourceNote = (t) =>
@@ -348,6 +387,16 @@ const sourceNote = (t) =>
 let locations = []
 let titles = []
 let descriptions = { locations: {}, titles: {} }
+/**
+ * The invented places behind a production's real ones (`invented` of the data file, 12 Dec 2026), by production:
+ * [{ id, name, on, also? }]. Since that day an invented place is no row of the data: Grand Theft Auto III is linked
+ * to New York City, where it was linked to Liberty City. Until then placeBrief said of such a place "never report
+ * New York City as the recorded setting, because that is not what the statement says", and that is still true, so
+ * every answer that pairs such a production with such a place says so (inventedNote).
+ */
+let invented = {}
+/** The counts of the area dots the instructions give (areaFigures), worked out once per loaded data file. */
+let areaFiguresCache = null
 /** Commons file name (as stored in the `img` column) → { by, lic, url }.
  *  Absent from data files built before 2026-08-21; every lookup tolerates that. */
 let photoCredits = {}
@@ -386,6 +435,7 @@ function livePage(path) {
 
 function loadData() {
   pageSeen.clear()
+  areaFiguresCache = null
   const raw = JSON.parse(readFileSync(DATA, 'utf8'))
   const idx = (cols) => Object.fromEntries(cols.map((n, i) => [n, i]))
 
@@ -460,6 +510,9 @@ function loadData() {
       wiki: thickWiki(r[tc.wiki], name),
       slug: thickSlug(r[tc.slug], name),
       sitelinks: r[tc.sl],
+      // An animated film or series (`dr`, in the data file since 12 Dec 2026): drawn, so its places are where it is
+      // set. Absent from an older file, where nothing is told as drawn that was not before.
+      drawn: tc.dr !== undefined ? r[tc.dr] === 1 || r[tc.dr] === true : false,
       locationIdx: r[tc.l],
       locations: [],
       regions: (r[tc.r] ?? []).map((n) => COUNTRY_DISPLAY[n] ?? n),
@@ -495,17 +548,17 @@ function loadData() {
     ? {
         iconic: raw.fameTiers.iconic.minStar,
         renowned: raw.fameTiers.renowned.minStar,
-        notable: raw.fameTiers.notable.minStar,
         deepcut: raw.fameTiers.deepcut.minStar,
       }
     : FALLBACK_TIERS
-  for (const loc of locations) {
+  locations.forEach((loc, i) => {
     loc.titles = loc.titleIdx.map((i) => titles[i]).filter(Boolean)
     loc.wikiTitles = loc.wikiTitleIdx.map((i) => titles[i]).filter(Boolean)
     // The productions a published source puts here and no other evidence does: [{ title, sources }] (set below).
     loc.publishedTitles = []
-    loc.tier = tierOf(starOf(loc))
-  }
+    // The site's own level of the place when the file carries it (12 Dec 2026), as its rank.
+    loc.tier = TIER_ORDER[raw.tiers?.[i]] ?? tierOf(starOf(loc))
+  })
   for (const t of titles) {
     t.locations = t.locationIdx.map((i) => locations[i]).filter(Boolean)
     t.wikiLocations = t.wikiLocationIdx.map((i) => locations[i]).filter(Boolean)
@@ -551,6 +604,7 @@ function loadData() {
   for (const loc of locations) if (loc.publishedTitles.length > 1) loc.publishedTitles.sort((a, b) => (b.title.sitelinks || 0) - (a.title.sitelinks || 0))
 
   descriptions = raw.descriptions ?? { locations: {}, titles: {} }
+  invented = raw.invented ?? {}
   photoCredits = raw.photoCredits ?? {}
   // Counted from the decoded rows, never from the file's own `countries` field.
   // That field counts RAW country names; `loc.country` above has already been
@@ -633,13 +687,14 @@ function placeBrief(loc) {
     /**
      * How much of a place this pin actually is. `region` is the one an
      * assistant must never round up to a location: it is a whole country or
-     * state standing in for itself, it only ever carries video-game settings,
+     * state standing in for itself (an area dot: since 13 Dec 2026 it carries
+     * films and series recorded only at that level as well as games set there),
      * and its coordinate is a centroid rather than somewhere anything happened.
      */
     precision:
-      loc.category === 'city'
+      loc.category === 'city' || loc.category === 'town' || loc.category === 'neighbourhood'
         ? 'town level'
-        : loc.category === 'region'
+        : loc.category === 'region' || loc.category === 'country'
           ? 'whole country or region, centroid only'
           : loc.via
             ? 'invented place, on borrowed coordinates'
@@ -719,6 +774,22 @@ function placeFull(loc) {
   }
 }
 /** A production, as it appears inside a place's answer and in lists. */
+/** What a production's pairing with a real place must carry where it stands there through an invented place. */
+function inventedNote(t, loc) {
+  const made = (invented[t.qid] ?? []).filter((e) => e.on === loc.qid)
+  if (!made.length) return {}
+  const names = made.map((e) => `"${e.name}"`).join(' and ')
+  const one = made.length === 1
+  return {
+    invented_setting: made.map((e) => e.name),
+    invented_setting_note: made.some((e) => e.also)
+      ? `"${t.name}" is also set in ${names}, ${one ? 'a place that does not exist' : 'places that do not exist'} and that Wikidata ties to ${loc.name}. ` +
+        `${loc.name} itself is recorded as a setting as well. Name ${one ? 'the invented place' : 'the invented places'} as invented.`
+      : `Wikidata does not record ${loc.name} as the setting of "${t.name}". It records ${names}, ${one ? 'a place that does not exist' : 'places that do not exist'}, ` +
+        `which it ties to ${loc.name}; the site shows the work on ${loc.name} for that reason alone. Say that it is set in the invented ${names}, ` +
+        `shown on ${loc.name}; never report ${loc.name} as the recorded setting, because that is not what the statement says.`,
+  }
+}
 function titleBrief(t) {
   return {
     name: t.name,
@@ -772,8 +843,53 @@ function findLocation(arg) {
 }
 const CATEGORY_ENUM_DESC =
   'Kind of place, as a key or a slug: ' + CATEGORY_KEYS.map((k) => `${k} (${CATEGORIES[k].label})`).join(', ')
-/** How many pins are whole jurisdictions rather than filming locations. */
-const regionCount = () => locations.reduce((n, l) => n + (l.category === 'region' ? 1 : 0), 0)
+/**
+ * An area dot (13 Dec 2026): a place of the kind Country or Region, which stands for a whole country, state, district
+ * or region and sits at its centre. The site calls these the `region` resolution (resolutionOf in
+ * src/data/locationsCore.ts) and the page builder tests the same thing (isAreaDot in scripts/prerender.mjs).
+ */
+const isAreaDot = (loc) => loc.category === 'region' || loc.category === 'country'
+/** The places of a list that are not area dots: an exact site, a street, a town. */
+const exactOf = (list) => list.filter((l) => !isAreaDot(l))
+/** How many places are area dots rather than filming locations. */
+const regionCount = () => locations.reduce((n, l) => n + (isAreaDot(l) ? 1 : 0), 0)
+/**
+ * Recorded only at the level of a whole area: no exact place in the Wikidata statements, none in Wikipedia's
+ * places, no place from a published source, and at least one area named. The rule of the films page
+ * (filmsHub in scripts/prerender.mjs: `unpinned`, then no exact Wikipedia place, then `areaNamesOf`).
+ */
+const areaOnly = (t) =>
+  !exactOf(t.locations).length && !exactOf(t.wikiLocations).length && !t.publishedPlaces.length && (t.locations.some(isAreaDot) || t.regions.length > 0)
+/** The names of the areas a production is recorded at, the dots first, then the countries Wikidata gives as text. */
+const areaNamesOf = (t) => [...new Set([...t.locations.filter(isAreaDot).map((l) => l.name), ...t.regions])]
+/** The counts the instructions give about the area dots, from the loaded data file. */
+function areaFigures() {
+  if (areaFiguresCache) return areaFiguresCache
+  let countries = 0
+  let regions = 0
+  for (const l of locations) {
+    if (l.category === 'country') countries++
+    else if (l.category === 'region') regions++
+  }
+  areaFiguresCache = { countries, regions }
+  return areaFiguresCache
+}
+/**
+ * The sentence a production's answer carries when every place listed for it is an area dot (13 Dec 2026). Without it
+ * "California" for Blazing Saddles read like any filming location; only `precision` said otherwise.
+ */
+function areaOnlyNote(t) {
+  if (!t.locations.length || !areaOnly(t)) return {}
+  const names = areaNamesOf(t)
+  const one = names.length === 1
+  return {
+    area_only_note:
+      `The record of "${t.name}" names only ${one ? 'a whole country, state, district or region' : 'whole countries, states, districts or regions'}: ${names.join(', ')}. ` +
+      `${one ? 'Its dot sits at the centre of the area and stands for the area' : 'Each dot sits at the centre of its area and stands for that area'} as a whole, so no exact place where it was ` +
+      `${isSet(t) ? 'set' : 'filmed'} is recorded in this data. The site's page can also name places from sentences of the places' own ` +
+      `Wikipedia articles, which this data does not carry.`,
+  }
+}
 
 /* ── Tools ────────────────────────────────────────────────────────────────── */
 const TOOLS = [
@@ -786,8 +902,8 @@ const TOOLS = [
     // figure. The sibling atlas learned this the expensive way.
     description:
       'Returns every place recorded for a film, series, game, anime or manga, with coordinates, plus the countries recorded too coarsely to place. Covers {{FILMS}} productions across {{LOCATIONS}} places. ' +
-      'Films and series are placed where they were filmed (Wikidata P915). Video games, anime and manga are filmed nowhere, so they are placed where they are set (P840); the `relation` field of each record says which. ' +
-      'A filled `countries_only` list means Wikidata records the production in those countries without a finer place. Places named only in the production\'s own Wikipedia article come in separate fields prefixed `wiki_`. Places that only a published source names (such as a newspaper, a film office, a film archive or a city filming permit) come in `published_places`, each with its source. The data records that a production was filmed at a place, not which scene was shot there.',
+      'Films and series are placed where they were filmed (Wikidata P915). Video games, anime, manga and animated films and series are filmed nowhere, so they are placed where they are set (P840); the `relation` field of each record says which. ' +
+      'A filled `countries_only` list means Wikidata records the production in those countries without a finer place. A place can also be a whole country, state or district, shown as one dot at its centre: its `precision` says so, and `area_only_note` says when nothing finer is recorded. Places named only in the production\'s own Wikipedia article come in separate fields prefixed `wiki_`. Places that only a published source names (such as a newspaper, a film office, a film archive or a city filming permit) come in `published_places`, each with its source. The data records that a production was filmed at a place, not which scene was shot there.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -811,7 +927,7 @@ const TOOLS = [
         relation: relationOf(t),
         note: t.originWork
           ? sourceNote(t)
-          : isGame(t)
+          : isSet(t)
             ? `${setInIntro(t)} It was filmed nowhere; the places below are where it is SET${
                 t.locations.length ? ', from Wikidata narrative location (P840)' : ''
               }.`
@@ -833,7 +949,8 @@ const TOOLS = [
             }
           : {}),
         located_places: t.locations.length,
-        places: t.locations.slice(0, limit).map(placeBrief),
+        places: t.locations.slice(0, limit).map((loc) => ({ ...placeBrief(loc), ...inventedNote(t, loc) })),
+        ...areaOnlyNote(t),
         wiki_places: t.wikiLocations.slice(0, limit).map(placeBrief),
         wiki_places_note: t.wikiLocations.length
           ? `These ${t.wikiLocations.length} places come from Wikipedia — ${wikiEvidencePhrase(t)} — NOT from Wikidata statements: weaker evidence, listed apart. ${isGame(t) ? `They are where the ${MEDIUM_LABEL[t.kind]} is SET, not where anything was filmed. ` : ''}Source: ${wikiEvidenceHref(t) ?? 'the article'}. Say "per Wikipedia" when you quote one.`
@@ -926,7 +1043,7 @@ const TOOLS = [
         productions_listed: shown.length,
         productions_total: loc.titleCount,
         truncated: loc.titleCount > shown.length || undefined,
-        filmed_here: shown.map(titleBrief),
+        filmed_here: shown.map((t) => ({ ...titleBrief(t), ...inventedNote(t, loc) })),
         filmed_here_per_wikipedia: loc.wikiTitles.length
           ? loc.wikiTitles.slice(0, limit).map(titleBrief)
           : undefined,
@@ -956,7 +1073,7 @@ const TOOLS = [
     name: 'search_locations',
     title: 'Search filming locations by name',
     description:
-      'Finds filming locations by name, optionally filtered by country (a name or a two letter ISO code) and by kind of place. Results are ordered by fame rank, which comes from the most widely covered production shot there rather than from the place itself.',
+      'Finds filming locations by name, optionally filtered by country (a name or a two letter ISO code) and by kind of place. Results are ordered by fame rank, the place\'s most famous scene: how many Wikipedia readers went between a production\'s article and the place\'s article in a typical month of the last 12, rather than how famous the place is itself.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1042,7 +1159,7 @@ const TOOLS = [
     name: 'top_locations',
     title: 'The most filmed places',
     description:
-      'Ranks the places in the atlas, worldwide or inside one country or one kind of place. The default order is fame rank, which comes from the most widely covered production shot there, so rank 1 is the place the most famous production used, not the place with the most credits. With `sort` set to `productions` the order is by number of productions (Los Angeles, New York, Vancouver).',
+      'Ranks the places in the atlas, worldwide or inside one country or one kind of place. The default order is fame rank, the place\'s most famous scene (how many Wikipedia readers went between a production\'s article and the place\'s article in a typical month of the last 12), so rank 1 is the place of the most famous scene, not the place with the most credits. With `sort` set to `productions` the order is by number of productions (Los Angeles, New York, Vancouver).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1100,7 +1217,7 @@ const TOOLS = [
     name: 'get_statistics',
     title: 'Atlas statistics',
     description:
-      'Headline figures computed live from the atlas: totals by medium and by kind of place, the top countries, the busiest and the most famous locations, and how many productions Wikidata records only at country level and so cannot place.',
+      'Headline figures computed live from the atlas: totals by medium and by kind of place, the top countries, the busiest and the most famous locations, and how many films and series are recorded only as a whole country, state or district and so stand only on that area\'s dot.',
     inputSchema: { type: 'object', properties: {} },
     run() {
       const byKind = { film: 0, tv: 0, game: 0, anime: 0, manga: 0 }
@@ -1111,15 +1228,23 @@ const TOOLS = [
       // for three of four of them: a sentence of Wikipedia or a published source places those, and the site pins
       // them under that label (measured on the source of 29 Nov 2026: 3,302, of which 2,487 by Wikipedia and 79
       // by a published source). The figure is now the productions NO source places finer than a country.
+      // 13 Dec 2026: since the build of that day a whole country, state or district is a place of its own (an area
+      // dot), so "no place in the statements" no longer meant "only a country", and the figure read 0 where the
+      // films page said 549. The group is now counted as the films page counts it (filmsHub in
+      // scripts/prerender.mjs): films and series with a page (every one of them where no site tree is mounted),
+      // with no exact place in the statements, then split on Wikipedia's exact places, then on published sources.
+      // The page also reads sentences of the places' own Wikipedia articles, which atlas-compact.json does not
+      // carry, so on the build of 13 Dec it counts 549 where this counts 554.
       let wikidataCountryOnly = 0
       let placedByWikipedia = 0
       let placedByPublished = 0
       const countryOnlyTitles = []
       for (const t of titles) {
         byKind[t.kind] = (byKind[t.kind] || 0) + 1
-        if (t.locations.length || !t.regions.length) continue
+        if (isGame(t) || exactOf(t.locations).length || !areaNamesOf(t).length) continue
+        if (SITE_ROOT && !livePage(`film/${t.slug}`)) continue
         wikidataCountryOnly++
-        if (t.wikiLocations.length) placedByWikipedia++
+        if (exactOf(t.wikiLocations).length) placedByWikipedia++
         else if (t.publishedPlaces.length) placedByPublished++
         else countryOnlyTitles.push(t)
       }
@@ -1140,7 +1265,7 @@ const TOOLS = [
       const countryOnlyExamples = [...countryOnlyTitles]
         .sort((a, b) => (b.sitelinks || 0) - (a.sitelinks || 0))
         .slice(0, 2)
-        .map((t) => `${t.name}${t.year ? ` (${t.year})` : ''}: ${t.regions.slice(0, 3).join(', ')}`)
+        .map((t) => `${t.name}${t.year ? ` (${t.year})` : ''}: ${areaNamesOf(t).slice(0, 3).join(', ')}`)
       for (const loc of locations) {
         byCategory[loc.category] = (byCategory[loc.category] || 0) + 1
         if (loc.country) {
@@ -1166,7 +1291,7 @@ const TOOLS = [
           game: byKind.game,
           anime: byKind.anime || 0,
           manga: byKind.manga || 0,
-          note: 'Films and series are placed by filming location (P915). Games, anime and manga are placed by narrative location (P840) or by a Wikipedia setting category — where they are set, not filmed. These five sum to the productions total.',
+          note: 'Films and series are placed by filming location (P915), animated ones by where they are set. Games, anime and manga are placed by narrative location (P840) or by a Wikipedia setting category: where they are set, not filmed. These five sum to the productions total.',
         },
         by_category: Object.fromEntries(
           CATEGORY_KEYS.map((k) => [k, { label: CATEGORIES[k].label, locations: byCategory[k] || 0 }]),
@@ -1178,11 +1303,11 @@ const TOOLS = [
           .sort((a, b) => b.locations - a.locations)
           .slice(0, 10),
         recorded_at_country_level_only: countryOnly,
-        recorded_at_country_level_note: `Productions no source places finer than a country or a region: Wikidata records only that for them, and neither a sentence of Wikipedia nor a published source names a place. They are listed on the site as text and never pinned.${
+        recorded_at_country_level_note: `Films and series${SITE_ROOT ? ' with a page on the site' : ''} that no source in this data places finer than a whole country, state or district: Wikidata records only that for them, and neither a sentence of their Wikipedia article nor a published source names a place. Each stands on that area's dot on the map, one dot at the centre of the area that stands for the area as a whole. The site's films page counts them the same way, but it also reads sentences of the places' own Wikipedia articles, which this data does not carry, so its figure can be a few lower.${
           countryOnlyExamples.length ? ` The best known: ${countryOnlyExamples.join('; ')}.` : ''
         }`,
         wikidata_country_level_only: wikidataCountryOnly,
-        wikidata_country_level_note: `Wikidata itself records only a country or a region for ${wikidataCountryOnly.toLocaleString('en-US')} productions. ${placedByWikipedia.toLocaleString('en-US')} of them are placed by Wikipedia and ${placedByPublished.toLocaleString('en-US')} by a published source (a newspaper, a film office, an archive, a city filming permit); the site pins those under that label. The other ${countryOnly.toLocaleString('en-US')} are the figure recorded_at_country_level_only.`,
+        wikidata_country_level_note: `Wikidata itself records only a whole country, state or district for ${wikidataCountryOnly.toLocaleString('en-US')} films and series${SITE_ROOT ? ' with a page on the site' : ''}. ${placedByWikipedia.toLocaleString('en-US')} of them are placed more finely by Wikipedia and ${placedByPublished.toLocaleString('en-US')} by a published source (a newspaper, a film office, an archive, a city filming permit); the site pins those at their places. The other ${countryOnly.toLocaleString('en-US')} are the figure recorded_at_country_level_only.`,
         placed_by_published_sources: {
           productions: publishedProductions,
           productions_placed_by_them_alone: publishedOnly,
@@ -1213,13 +1338,20 @@ const serverInfo = () => ({
   icons: SERVER_ICONS,
 })
 /** How to use the tools and how to quote the data: the same words for both eras. */
-const instructions = () =>
-        // Counted, not asserted. Saying "2,623 real filming locations" would be
-        // wrong by exactly the 121 region pins, which are the one thing on this
-        // map that is not a filming location.
-        `Read-only tools over Movie Scene Map: ${(locations.length - regionCount()).toLocaleString('en-US')} real filming locations, plus ` +
-        `${regionCount()} whole countries or regions that carry nothing but video-game settings, for ` +
-        `${titles.length.toLocaleString('en-US')} films, series and games across ${countryCount} countries. The backbone is ` +
+const instructions = () => {
+  // Counted, not asserted. Saying "2,623 real filming locations" would be
+  // wrong by exactly the 121 region pins, which are the one thing on this
+  // map that is not a filming location. Since 13 Dec 2026 those dots carry films and series as well as the games set
+  // there (the area dots of the build of that day), and the sentence says so with the counts the data gives.
+  const a = areaFigures()
+  const n = (v) => v.toLocaleString('en-US')
+  return (
+        `Read-only tools over Movie Scene Map: ${n(locations.length - regionCount())} real places, plus ` +
+        `${n(regionCount())} dots that each stand for a whole area: ${n(a.countries)} countries and ${n(a.regions)} states, ` +
+        `districts or other regions. Such a dot sits at the centre of its area and stands for the area as a whole, and its ` +
+        `precision field says so. It carries the productions recorded at that level: films and series filmed there, and ` +
+        `games, anime, manga and animated films set there. In all, ` +
+        `${n(titles.length)} films, series and games across ${countryCount} countries. The backbone is ` +
         `"filming location" (P915) statements on Wikidata joined to each place's coordinates and Wikipedia article; some ` +
         `records additionally carry places named in the production's own English Wikipedia article, ALWAYS in fields ` +
         `prefixed wiki_ and never merged with the statements: quote those as "per Wikipedia". Places that only a ` +
@@ -1227,15 +1359,18 @@ const instructions = () =>
         `come in published_places and filmed_here_per_published_sources, each with its sources beside it (publisher, ` +
         `kind of record, link): quote those as "per" the publisher named there. Nothing is ` +
         `scraped from listicles and nothing is generated. ` +
-        `TWO RULES WHEN YOU QUOTE THIS DATA. (1) Video games, anime and manga are placed by where they are SET (P840), ` +
+        `TWO RULES WHEN YOU QUOTE THIS DATA. (1) Video games, anime, manga and animated films and series are placed by where they are SET (P840), ` +
         `because they are filmed nowhere; every record carries a "relation" field saying "filmed at" or "set in", and ` +
         `calling such a place a filming location is a false claim. (2) This atlas records that a production filmed at a ` +
         `place and stops there: which scene was shot where is NOT in the data, so never assign one. Gaps are reported ` +
-        `rather than filled: where Wikidata knows only a country, the answer says so. ` +
+        `rather than filled: where only a whole country, state or district is recorded, the answer says so ` +
+        `(area_only_note, countries_only_note) and never calls the area an exact place. ` +
         `Use where_was_it_filmed for the main question, what_was_filmed_here for the inverse, locations_near for ` +
         `"what was filmed near me" (it takes coordinates, so geocode a place name first), search_productions to resolve ` +
         `a title you are unsure of and search_locations for places, top_locations and list_countries for coverage, and ` +
         `get_statistics for aggregate claims. A production or a place links its page on ${SITE_URL} where the site has one.`
+  )
+}
 
 /** The tools as `tools/list` gives them, in the order of TOOLS (the same on every call, as 2026-07-28 asks). */
 const toolList = () =>
