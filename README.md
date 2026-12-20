@@ -64,6 +64,25 @@ the same object as JSON text.
 | `list_countries` | Every country with how many filming locations it holds |
 | `get_statistics` | Live aggregates: totals by medium and by kind of place, top countries, busiest places |
 
+## Prompts and resources
+
+Since 1.6.0 the server also offers three prompts and four resources. The eight tools are unchanged.
+
+| Prompt | What it asks |
+| --- | --- |
+| `filming_locations_of_a_production` | Where one film, series, game, anime or manga was filmed or is set (argument `title`) |
+| `productions_at_a_place` | Which productions are recorded at one place (argument `place`) |
+| `filming_locations_nearby` | The filming locations around a town, an address or a landmark (arguments `place` and, optionally, `radius_km`) |
+
+Each prompt is one user message that asks the question and repeats the rules for quoting the data: say where a claim comes from, keep "filmed at" and "set in" apart, and assign no scene to a place.
+
+| Resource | What it holds |
+| --- | --- |
+| `moviescenemap://guide` | What the atlas holds, the kinds of evidence behind a place, and the rules for quoting it |
+| `moviescenemap://statistics` | Totals by medium and by kind of place, the top countries and the busiest locations, computed when read |
+| `moviescenemap://countries` | Every country with its number of locations |
+| `moviescenemap://vocabulary` | The values the filters and the records use: kinds of production, kinds of place, the two relations |
+
 ## What an answer will and will not claim
 
 This is the part worth reading before wiring it into anything that writes prose.

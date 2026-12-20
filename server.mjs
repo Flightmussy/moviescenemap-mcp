@@ -159,7 +159,15 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // production whose every place is an area dot carries `area_only_note`; an animated film or series is told as set,
 // not filmed (`isSet`, the data file's `dr`), as its page on the site tells it. Checked against the build of 13 Dec:
 // press/next-build-2026-12/search-check-2026-12-13/mcp-old-vs-new.md.
-const VERSION = '1.5.0'
+// 1.6.0 (20 Dec 2026, in the source; live at the owner's word): prompts and resources beside the eight tools, which
+// are unchanged. Three prompts (where a production was filmed, what was filmed at a place, what lies near a place),
+// each one user message that asks the question and repeats the two rules for quoting the data. Four resources
+// (moviescenemap://guide, //statistics, //countries, //vocabulary): the instructions as a document, the two overviews
+// computed from the data file when read, and the values the filters take. Both eras: the handshake revisions answer prompts/list, prompts/get, resources/list,
+// resources/templates/list (empty) and resources/read, and `initialize` now declares the three capabilities; revision
+// 2026-07-28 answers the same with resultType and the caching hints, and asks Mcp-Name for prompts/get (the name)
+// and resources/read (the address), as its transport page says.
+const VERSION = '1.6.0'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -1324,6 +1332,139 @@ const TOOLS = [
 ]
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
 
+/* ── Prompts and resources (1.6.0) ────────────────────────────────────────── */
+/** The two rules of this file, as a person asking would say them to an assistant. Every prompt ends with them. */
+const PROMPT_RULES =
+  'Say for every place where the claim comes from: a Wikidata statement, the production\'s Wikipedia article ("per Wikipedia"), ' +
+  'or a published source named in the answer ("per" its publisher). A video game, an anime, a manga and an animated film or ' +
+  'series are SET at their places, not filmed there: say "set in" for those and never call such a place a filming location. ' +
+  'The atlas records that a production filmed at a place and nothing finer, so do not say which scene was shot where. ' +
+  'Where only a whole country, state or district is recorded, say so and do not present the area as an exact place. ' +
+  'Link the page on moviescenemap.com where the answer gives one.'
+const promptText = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+/** Ready made questions a client can offer its user (prompts/list, prompts/get). Each is one user message that asks
+ *  the question and repeats the rules for quoting the data; none calls anything itself. */
+const PROMPTS = [
+  {
+    name: 'filming_locations_of_a_production',
+    title: 'Where was it filmed?',
+    description: 'Asks where one film, series, game, anime or manga was filmed or is set, with the source of every place.',
+    arguments: [{ name: 'title', description: 'Title of the production, for example Skyfall', required: true }],
+    text: (a) =>
+      `Where was "${promptText(a.title)}" filmed? Look it up on Movie Scene Map (search_productions if the title is ambiguous, then ` +
+      `where_was_it_filmed) and list its places with their countries. ${PROMPT_RULES}`,
+  },
+  {
+    name: 'productions_at_a_place',
+    title: 'What was filmed here?',
+    description: 'Asks which films, series, games, anime and manga are recorded at one place.',
+    arguments: [{ name: 'place', description: 'Name of the place, for example Alnwick Castle', required: true }],
+    text: (a) =>
+      `What was filmed at ${promptText(a.place)}? Look the place up on Movie Scene Map (search_locations, then what_was_filmed_here) ` +
+      `and list the best known productions recorded there, with their years. ${PROMPT_RULES}`,
+  },
+  {
+    name: 'filming_locations_nearby',
+    title: 'Filming locations near a place',
+    description: 'Asks for the filming locations around a town, an address or a landmark, nearest first.',
+    arguments: [
+      { name: 'place', description: 'Town, address or landmark to search around, for example Edinburgh', required: true },
+      { name: 'radius_km', description: 'How far to look, in kilometres (default 25)', required: false },
+    ],
+    text: (a) => {
+      const r = Number(a.radius_km)
+      const km = Number.isFinite(r) && r > 0 && r <= 500 ? r : 25
+      return (
+        `Which filming locations are within ${km} km of ${promptText(a.place)}? Find the coordinates of that place yourself, then ask ` +
+        `Movie Scene Map (locations_near) and list the places nearest first, each with what was filmed there. ${PROMPT_RULES}`
+      )
+    },
+  },
+]
+const PROMPT_BY_NAME = new Map(PROMPTS.map((p) => [p.name, p]))
+const promptList = () => PROMPTS.map(({ name, title, description, arguments: args }) => ({ name, title, description, arguments: args }))
+/** `prompts/get`: the message, or a JSON-RPC error for an unknown name or a missing required argument (-32602). */
+function promptGet(params) {
+  const name = typeof params?.name === 'string' ? params.name.slice(0, 80) : ''
+  const prompt = PROMPT_BY_NAME.get(name)
+  if (!prompt) return { __rpcError: { code: -32602, message: `Unknown prompt: ${name || '(no name)'}` } }
+  const given = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {}
+  if (JSON.stringify(given).length > 4000) return { __rpcError: { code: -32602, message: 'Arguments too large' } }
+  for (const a of prompt.arguments)
+    if (a.required && !promptText(given[a.name])) return { __rpcError: { code: -32602, message: `Missing required argument: ${a.name}` } }
+  return { description: prompt.description, messages: [{ role: 'user', content: { type: 'text', text: prompt.text(given) } }] }
+}
+
+/** Small documents a client can read without calling a tool (resources/list, resources/read): how to quote the
+ *  data, and the two overviews, computed from the data file at the moment they are read. The big files are not
+ *  here: they are plain downloads at /data/, which the guide names. */
+const RESOURCES = [
+  {
+    uri: 'moviescenemap://guide',
+    name: 'guide',
+    title: 'How to read and quote Movie Scene Map',
+    description: 'What the atlas holds, the kinds of evidence behind a place, and the two rules for quoting it.',
+    mimeType: 'text/plain',
+    read: () => `${instructions()} The same data as files, under CC0: ${SITE_URL}/data/`,
+  },
+  {
+    uri: 'moviescenemap://statistics',
+    name: 'statistics',
+    title: 'Atlas statistics',
+    description: 'Totals by medium and by kind of place, the top countries and the busiest locations, computed from the current data.',
+    mimeType: 'application/json',
+    read: () => JSON.stringify(TOOL_BY_NAME.get('get_statistics').run({}), null, 1),
+  },
+  {
+    uri: 'moviescenemap://countries',
+    name: 'countries',
+    title: 'Countries with location counts',
+    description: 'Every country in the atlas with its number of locations, most first.',
+    mimeType: 'application/json',
+    read: () => JSON.stringify(TOOL_BY_NAME.get('list_countries').run({}), null, 1),
+  },
+  {
+    uri: 'moviescenemap://vocabulary',
+    name: 'vocabulary',
+    title: 'The values the filters and the records use',
+    description: 'The kinds of production, the kinds of place with their keys and slugs, and the two relations a record can carry.',
+    mimeType: 'application/json',
+    read: () =>
+      JSON.stringify(
+        {
+          kinds_of_production: [
+            { kind: 'film', relation: 'filmed at (set in, when animated)' },
+            { kind: 'tv', relation: 'filmed at (set in, when animated)' },
+            { kind: 'game', relation: 'set in' },
+            { kind: 'anime', relation: 'set in' },
+            { kind: 'manga', relation: 'set in' },
+          ],
+          kinds_of_place: CATEGORY_KEYS.map((key) => ({ key, label: CATEGORIES[key].label, slug: CATEGORIES[key].slug })),
+          relations: {
+            'filmed at': 'The production was filmed at the place (Wikidata P915, or a place its Wikipedia article or a published source names).',
+            'set in': 'The story is set at the place (Wikidata P840). Games, anime, manga and animated films and series are filmed nowhere.',
+          },
+          note: 'A filter by kind of place takes a key or a slug. A filter by country takes a name or a two letter ISO code.',
+        },
+        null,
+        1,
+      ),
+  },
+]
+const RESOURCE_BY_URI = new Map(RESOURCES.map((r) => [r.uri, r]))
+const resourceList = () => RESOURCES.map(({ uri, name, title, description, mimeType }) => ({ uri, name, title, description, mimeType }))
+/** `resources/read`: the document, or -32602 "Resource not found" (never an empty list, as the specification asks). */
+function resourceRead(params) {
+  const uri = typeof params?.uri === 'string' ? params.uri.slice(0, 200) : ''
+  const resource = RESOURCE_BY_URI.get(uri)
+  if (!resource) return { __rpcError: { code: -32602, message: 'Resource not found', data: { uri } } }
+  freshData()
+  return { contents: [{ uri: resource.uri, mimeType: resource.mimeType, text: resource.read() }] }
+}
+/** What this server offers, said in `initialize` and in `server/discover`. No notifications and no subscriptions:
+ *  the lists change only with a release of this file. */
+const CAPABILITIES = { tools: {}, prompts: {}, resources: {} }
+
 /* ── JSON-RPC dispatch ────────────────────────────────────────────────────── */
 /** Who answers: in the `initialize` result of a handshake revision, and in every result's `_meta` and the
  *  `server/discover` result of 2026-07-28. `description`, `websiteUrl` and `icons` arrived with 2025-11-25; a
@@ -1395,14 +1536,23 @@ function handleRpc(msg, modern = false) {
   if (modern) {
     const complete = (result) => ({ resultType: 'complete', ...result, _meta: { [META_SERVER]: serverInfo() } })
     if (method === 'server/discover')
-      return complete({ supportedVersions: SUPPORTED, capabilities: { tools: {} }, instructions: instructions(), ttlMs: TTL_MS, cacheScope: 'public' })
+      return complete({ supportedVersions: SUPPORTED, capabilities: CAPABILITIES, instructions: instructions(), ttlMs: TTL_MS, cacheScope: 'public' })
     if (method === 'tools/list') {
       freshData()
       return complete({ tools: toolList(), ttlMs: TTL_MS, cacheScope: 'public' })
     }
-    if (method === 'tools/call') {
+    if (method === 'tools/call' || method === 'prompts/get') {
       const result = handleRpc(msg, false)
       return result.__rpcError ? result : complete(result)
+    }
+    // 1.6.0: the lists a client may keep as long as tools/list; a document read is computed from the data file,
+    // the same for everyone, and may be kept as long.
+    if (method === 'prompts/list') return complete({ prompts: promptList(), ttlMs: TTL_MS, cacheScope: 'public' })
+    if (method === 'resources/list') return complete({ resources: resourceList(), ttlMs: TTL_MS, cacheScope: 'public' })
+    if (method === 'resources/templates/list') return complete({ resourceTemplates: [], ttlMs: TTL_MS, cacheScope: 'public' })
+    if (method === 'resources/read') {
+      const result = resourceRead(params)
+      return result.__rpcError ? result : complete({ ...result, ttlMs: TTL_MS, cacheScope: 'public' })
     }
     // `initialize` and `ping` are not methods of this revision; nor is anything this server does not offer.
     return { __rpcError: { code: -32601, message: `Method not found: ${method}` }, __status: 404 }
@@ -1411,12 +1561,17 @@ function handleRpc(msg, modern = false) {
     const asked = params?.protocolVersion
     return {
       protocolVersion: PROTOCOLS.has(asked) ? asked : LATEST,
-      capabilities: { tools: {} },
+      capabilities: CAPABILITIES,
       serverInfo: serverInfo(),
       instructions: instructions(),
     }
   }
   if (method === 'ping') return {}
+  if (method === 'prompts/list') return { prompts: promptList() }
+  if (method === 'prompts/get') return promptGet(params)
+  if (method === 'resources/list') return { resources: resourceList() }
+  if (method === 'resources/templates/list') return { resourceTemplates: [] }
+  if (method === 'resources/read') return resourceRead(params)
   if (method === 'tools/list') {
     freshData()
     return { tools: toolList() }
@@ -1504,9 +1659,10 @@ function eraOf(msg, headers) {
     if (method === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Method header is missing')
     if (String(method) !== msg.method)
       return refusal(400, ERR_HEADER_MISMATCH, `Header mismatch: Mcp-Method header value '${String(method).slice(0, 60)}' does not match body value '${String(msg.method).slice(0, 60)}'`)
-    if (msg.method === 'tools/call') {
+    // Mcp-Name mirrors the tool's or the prompt's name, and for resources/read the address read (1.6.0).
+    if (msg.method === 'tools/call' || msg.method === 'prompts/get' || msg.method === 'resources/read') {
       const name = headers['mcp-name']
-      const inBody = typeof params.name === 'string' ? params.name : ''
+      const inBody = msg.method === 'resources/read' ? (typeof params.uri === 'string' ? params.uri : '') : typeof params.name === 'string' ? params.name : ''
       if (name === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Name header is missing')
       if (headerValue(name) !== inBody)
         return refusal(400, ERR_HEADER_MISMATCH, `Header mismatch: Mcp-Name header value '${headerValue(name).slice(0, 80)}' does not match body value '${inBody.slice(0, 80)}'`)
