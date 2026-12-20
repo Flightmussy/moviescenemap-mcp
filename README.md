@@ -1,5 +1,7 @@
 # Movie Scene Map MCP server
 
+[![Movie Scene Map MCP server](https://glama.ai/mcp/servers/Flightmussy/moviescenemap-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Flightmussy/moviescenemap-mcp)
+
 A [Model Context Protocol](https://modelcontextprotocol.io) server for the
 Movie Scene Map atlas (called FilmMap until 1 September 2026): real filming
 locations of films and television series, and the real places video games,
