@@ -87,7 +87,9 @@ Built from [Wikidata](https://www.wikidata.org), with photographs from Wikimedia
 Commons and article text linked rather than bundled. The factual records are
 **CC0** and downloadable as GeoJSON and CSV from
 [moviescenemap.com/data](https://moviescenemap.com/data/), also mirrored on
-[GitHub](https://github.com/Flightmussy/filmmap-dataset).
+[GitHub](https://github.com/Flightmussy/filmmap-dataset). To cite the data, use its DOI,
+which always resolves to the newest version:
+[10.5281/zenodo.22000628](https://doi.org/10.5281/zenodo.22000628).
 
 The server reads one file, `atlas-compact.json`, which is the site's own wire
 format and is rebuilt on every deploy.
