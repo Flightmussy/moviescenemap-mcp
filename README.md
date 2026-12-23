@@ -132,8 +132,12 @@ format and is rebuilt on every deploy.
 
 ## Running it yourself
 
+The server is one file and needs one data file, the public copy of the atlas (about 27 MB). It runs on Node 18 or
+newer with no packages to install. Download the data, then start the server:
+
 ```sh
-ATLAS_JSON=/path/to/atlas-compact.json PORT=8896 node server.mjs
+curl -fsSLO https://moviescenemap.com/data/atlas-compact.json
+ATLAS_JSON=./atlas-compact.json PORT=8896 node server.mjs     # → http://localhost:8896/mcp
 ```
 
 Or with Docker, which bakes the public copy of the atlas into the image:
