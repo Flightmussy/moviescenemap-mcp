@@ -6,8 +6,8 @@
 # key. Rebuild to pick up a newer atlas. No copy of the site's pages is in the
 # image (SITE_ROOT unset), so every production carries a page link, as before 1.2.2.
 #
-# Build: docker build -t filmmap-mcp .
-# Run:   docker run -p 8896:8896 filmmap-mcp   → http://localhost:8896/mcp
+# Build: docker build -t moviescenemap-mcp .
+# Run:   docker run -p 8896:8896 moviescenemap-mcp   → http://localhost:8896/mcp
 FROM node:22-alpine
 
 WORKDIR /app

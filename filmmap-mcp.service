@@ -1,5 +1,5 @@
 [Unit]
-Description=FilmMap MCP server (read-only Model Context Protocol endpoint over atlas-compact.json)
+Description=Movie Scene Map MCP server (read-only Model Context Protocol endpoint over atlas-compact.json)
 Documentation=https://moviescenemap.com/data/
 After=network.target
 

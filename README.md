@@ -22,8 +22,8 @@ configured before the rename. Streamable HTTP, stateless, POST-only (a `GET`
 returning 405 is correct).
 
 It is listed in the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=com.moviescenemap)
-as `com.moviescenemap/filming-locations` (the older entry, `com.thefilmmap/filming-locations`,
-points at the older address and the same server).
+as `com.moviescenemap/filming-locations`. The older entry, `com.thefilmmap/filming-locations`,
+is marked deprecated there and names this one.
 
 **Protocol.** Two eras on one endpoint (since 1.4.0). The handshake revisions
 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25: a client opens with
@@ -50,6 +50,21 @@ the same object as JSON text.
   }
 }
 ```
+
+Claude Code:
+
+```sh
+claude mcp add --transport http moviescenemap https://moviescenemap.com/mcp
+```
+
+Gemini CLI, as an extension (this repository carries a `gemini-extension.json`):
+
+```sh
+gemini extensions install https://github.com/Flightmussy/moviescenemap-mcp
+```
+
+In Claude on the web, on the desktop and on a phone it is in the connector directory under the
+name Movie Scene Map.
 
 ## Tools
 
