@@ -2,8 +2,9 @@
 /**
  * Movie Scene Map MCP server: a remote Model Context Protocol endpoint over the
  * filming-location atlas (https://moviescenemap.com/mcp). It was named FilmMap
- * until 2026-11-05; the service, the log prefix and the GitHub repo keep the
- * old name (filmmap-mcp), because renaming them moves nothing a client sees.
+ * until 2026-11-05; the service and the log prefix keep the old name
+ * (filmmap-mcp), because renaming them moves nothing a client sees. The GitHub
+ * repository is Flightmussy/moviescenemap-mcp since 2026-11-26.
  *
  * Zero dependencies by design (the pattern is shared with the sister atlases):
  * it implements the MCP Streamable HTTP transport (stateless mode) directly —
@@ -50,20 +51,29 @@
  *
  * Run:  ATLAS_JSON=/var/www/screenatlas/data/atlas-compact.json PORT=8896 node server.mjs
  *       ATLAS_JSON=./atlas-compact.json node server.mjs --stdio
+ *       node server.mjs --stdio      (away from the site, since 1.6.2: a start that finds no data file fetches
+ *                                     the public copy once and keeps it; see fetchAtlasOnce)
  */
 import { createServer } from 'node:http'
-import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PORT = Number(process.env.PORT || 8896)
 const HOST = process.env.HOST || '127.0.0.1'
 // Data file: env override, else the VPS path, else the built copy in dist/ so
-// `node mcp/server.mjs` works straight out of a clone after a build.
+// `node mcp/server.mjs` works straight out of a clone after a build, else a copy
+// that lies beside this file or that an earlier start fetched (1.6.2).
+const SITE_TREE = '/var/www/screenatlas'
+const BESIDE_DATA = fileURLToPath(new URL('./atlas-compact.json', import.meta.url))
+const TMP_DATA = join(tmpdir(), 'moviescenemap-mcp', 'atlas-compact.json')
 const DATA_CANDIDATES = [
   process.env.ATLAS_JSON,
-  '/var/www/screenatlas/data/atlas-compact.json',
+  `${SITE_TREE}/data/atlas-compact.json`,
   fileURLToPath(new URL('../dist/data/atlas-compact.json', import.meta.url)),
+  BESIDE_DATA,
+  TMP_DATA,
 ].filter(Boolean)
 const exists = (p) => {
   try {
@@ -73,7 +83,7 @@ const exists = (p) => {
     return false
   }
 }
-const DATA = DATA_CANDIDATES.find(exists) ?? DATA_CANDIDATES[0]
+let DATA = DATA_CANDIDATES.find(exists) ?? DATA_CANDIDATES[0]
 const SITE_URL = 'https://moviescenemap.com'
 /** The site's own icons, for clients that draw one beside the server's name
  *  (serverInfo.icons, 2025-11-25): the scalable mark and the 180 px tile. */
@@ -167,7 +177,12 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // resources/templates/list (empty) and resources/read, and `initialize` now declares the three capabilities; revision
 // 2026-07-28 answers the same with resultType and the caching hints, and asks Mcp-Name for prompts/get (the name)
 // and resources/read (the address), as its transport page says.
-const VERSION = '1.6.0'
+// 1.6.2 (26 Dec 2026): a start away from the site that finds no data file fetches the public copy once and keeps it
+// (fetchAtlasOnce, below). Nothing a client sees changes: the same tools, prompts, resources and answers. On the
+// site's own machine nothing changes at all, the file is there and nothing is fetched.
+// The number 1.6.1 was never this file's: one directory gave it to its own rebuild of 1.6.0 on 23 Dec 2026, so the
+// version after 1.6.0 is 1.6.2, and the number means the same thing everywhere.
+const VERSION = '1.6.2'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -638,8 +653,65 @@ function freshData() {
     console.error('filmmap-mcp: stat/reload failed:', e.message)
   }
 }
-loadedMtime = statSync(DATA).mtimeMs
-loadData()
+/* First start away from the site (1.6.2). A clone of the public repository, a container built without the data, or
+ * a client that starts the server itself has no data file, and until 1.6.0 such a start ended in an error before
+ * the first answer. The public copy (about 27 MB, the facts are CC0) is fetched once and kept: where ATLAS_JSON
+ * points when that is set, else beside this file, else in the system's temporary folder when neither can be
+ * written. A file that exists is never replaced, so a pinned copy stays pinned; delete it to get the newest.
+ * ATLAS_URL names another address to fetch from. The site's own machine never fetches: there the deploy puts the
+ * file in place, and a missing file must stay an error that is seen. */
+const ATLAS_URL = process.env.ATLAS_URL || `${SITE_URL}/data/atlas-compact.json`
+async function fetchAtlasOnce() {
+  log(`filmmap-mcp: no data file found, fetching ${ATLAS_URL} once (about 27 MB)`)
+  const res = await fetch(ATLAS_URL, {
+    // `connection: close`: nothing stays open after the answer, so the process can end by itself when this fails.
+    headers: {
+      'user-agent': `moviescenemap-mcp/${VERSION} (first start, fetching the data file)`,
+      connection: 'close',
+    },
+    signal: AbortSignal.timeout(180_000),
+  })
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`${ATLAS_URL} answered ${res.status}`)
+  }
+  const body = Buffer.from(await res.arrayBuffer())
+  // An error page or half a file must never be kept: the whole body has to be the atlas.
+  const parsed = JSON.parse(body.toString('utf8'))
+  if (!Array.isArray(parsed?.locations?.rows) || !Array.isArray(parsed?.titles?.rows))
+    throw new Error('what was fetched is not the atlas')
+  for (const target of [process.env.ATLAS_JSON, BESIDE_DATA, TMP_DATA].filter(Boolean)) {
+    try {
+      mkdirSync(dirname(target), { recursive: true })
+      const part = `${target}.${process.pid}.part`
+      writeFileSync(part, body)
+      renameSync(part, target)
+      log(`filmmap-mcp: kept the data file at ${target} (${body.length} bytes)`)
+      return target
+    } catch (e) {
+      log(`filmmap-mcp: could not keep the data file at ${target}: ${e.message}`)
+    }
+  }
+  throw new Error('no place to keep the data file')
+}
+let dataReady = true
+if (!exists(DATA) && !exists(SITE_TREE)) {
+  try {
+    DATA = await fetchAtlasOnce()
+  } catch (e) {
+    console.error(
+      `filmmap-mcp: no data file, and fetching it failed (${e?.message || e}). Download ${ATLAS_URL} and name the file in ATLAS_JSON.`,
+    )
+    // No process.exit() here: while the fetch's connection is still closing, Node on Windows ends in an assertion
+    // (exit 127) instead. The start is skipped at the foot of this file and the process ends with exit code 1.
+    process.exitCode = 1
+    dataReady = false
+  }
+}
+if (dataReady) {
+  loadedMtime = statSync(DATA).mtimeMs
+  loadData()
+}
 
 /* ── Helpers ──────────────────────────────────────────────────────────────── */
 function norm(s) {
@@ -1828,5 +1900,7 @@ function serveStdio() {
   log(`filmmap-mcp: serving stdio (${locations.length} locations)`)
 }
 
-if (STDIO) serveStdio()
+if (!dataReady) {
+  // Nothing to serve: the line above says why (1.6.2).
+} else if (STDIO) serveStdio()
 else server.listen(PORT, HOST, () => log(`filmmap-mcp: listening on http://${HOST}:${PORT}/mcp`))

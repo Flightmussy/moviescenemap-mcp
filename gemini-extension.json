@@ -1,6 +1,6 @@
 {
   "name": "moviescenemap",
-  "version": "1.6.0",
+  "version": "1.6.2",
   "description": "Where films and TV series were shot, and where games, anime and manga are set: places from Wikidata, each with its source. Eight read only tools, no key.",
   "mcpServers": {
     "moviescenemap": {

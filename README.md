@@ -134,12 +134,27 @@ format and is rebuilt on every deploy.
 
 ## Running it yourself
 
-The server is one file and needs one data file, the public copy of the atlas (about 27 MB). It runs on Node 18 or
-newer with no packages to install. Download the data, then start the server:
+The server is one file. It runs on Node 18 or newer with no packages to install, and since 1.6.2 it needs nothing
+else: a start that finds no data file fetches the public copy of the atlas once (about 27 MB) and keeps it.
+
+For a client that starts the server itself, over stdio:
+
+```json
+{
+  "mcpServers": {
+    "moviescenemap": {
+      "command": "npx",
+      "args": ["-y", "github:Flightmussy/moviescenemap-mcp", "--stdio"]
+    }
+  }
+}
+```
+
+From a clone of this repository:
 
 ```sh
-curl -fsSLO https://moviescenemap.com/data/atlas-compact.json
-ATLAS_JSON=./atlas-compact.json PORT=8896 node server.mjs     # → http://localhost:8896/mcp
+node server.mjs --stdio          # stdio, for a client that starts it
+PORT=8896 node server.mjs        # → http://localhost:8896/mcp
 ```
 
 Or with Docker, which bakes the public copy of the atlas into the image:
@@ -149,12 +164,16 @@ docker build -t moviescenemap-mcp .
 docker run -p 8896:8896 moviescenemap-mcp     # → http://localhost:8896/mcp
 ```
 
+The data file is kept beside `server.mjs`, or in the system's temporary folder when that place cannot be written.
+`ATLAS_JSON` names another place, or a copy you downloaded yourself from
+https://moviescenemap.com/data/atlas-compact.json. A file that exists is never replaced, so delete it to get the
+newest atlas. `ATLAS_URL` names another address to fetch from.
+
 `HOST` defaults to `127.0.0.1`; the container sets `0.0.0.0` because the default
 is unreachable from outside a container. `SITE_ROOT` may point at a copy of the
 site's built pages, so that a production gets a `page` link only when its page
-exists; without it every production gets one. For clients that start the server
-themselves, `node server.mjs --stdio` speaks newline delimited JSON-RPC on stdin
-and stdout.
+exists; without it every production gets one. On stdio the server speaks newline
+delimited JSON-RPC on stdin and stdout, and its log lines go to stderr.
 
 ## Licence
 

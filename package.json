@@ -1,0 +1,43 @@
+{
+  "name": "moviescenemap-mcp",
+  "version": "1.6.2",
+  "description": "MCP server for Movie Scene Map: where films and series were shot, and where games, anime and manga are set. Read only, built from Wikidata.",
+  "type": "module",
+  "bin": {
+    "moviescenemap-mcp": "server.mjs"
+  },
+  "main": "server.mjs",
+  "files": [
+    "server.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "author": "Mr. Flightmussy (https://moviescenemap.com/about/)",
+  "homepage": "https://moviescenemap.com/data/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Flightmussy/moviescenemap-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Flightmussy/moviescenemap-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "filming-locations",
+    "movies",
+    "television",
+    "video-games",
+    "anime",
+    "manga",
+    "wikidata",
+    "maps",
+    "open-data"
+  ],
+  "mcpName": "com.moviescenemap/filming-locations"
+}
