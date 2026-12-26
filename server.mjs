@@ -202,7 +202,14 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // 1.8.1 (26 Dec 2026): a country is found by its name in the site's eight other languages ("Deutschland", "Japon")
 // and by a few common names the data does not use ("USA", "Türkiye", "Holland", "Czechia"). A country that is
 // none gives an empty list, as before.
-const VERSION = '1.8.1'
+// 1.8.2 (26 Dec 2026), what a check of every name and link in the eight languages found. (1) Asked with a language,
+// a name is looked for among that language's names and the English ones together, the best known first: in German
+// "Rambo" is First Blood (1982), which bears the name there, and no longer the less known film of 2008 whose
+// English name it is. Without a language nothing changes. (2) With a language every production and place carries local_name, also where
+// the edition shows the English name: the instructions said "every", and it was true only where the names differ.
+// (3) The table of names is made by the page builder's own rule (mcp/build-names.mjs), which adds the few
+// productions that have a page and no dot of their own.
+const VERSION = '1.8.2'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -574,10 +581,11 @@ function editionSecondNames(qid, lang) {
 /** While an answer is made for a language: `local_name`, the name its edition shows where that is another than the
  *  English one, and for a production `also_known_as`, its second names in that language. */
 function editionNameField(table, item) {
-  if (!answerLang) return {}
-  const name = editionName(table, item.qid, answerLang)
+  if (!answerLang || !editionNames) return {}
+  // Always there since 1.8.2: the edition's own name, else the English one, which is what its pages show then.
+  const name = editionName(table, item.qid, answerLang) ?? item.name
   const also = table === 'titles' ? editionSecondNames(item.qid, answerLang) : []
-  return { ...(name && name !== item.name ? { local_name: name } : {}), ...(also.length ? { also_known_as: also } : {}) }
+  return { local_name: name, ...(also.length ? { also_known_as: also } : {}) }
 }
 /** What a caller gave as `language`: one of the eight editions, by its first two letters ("pt-BR" is pt), else null
  *  (English, an unknown language and nothing at all are answered as before). */
@@ -620,6 +628,26 @@ function scoreInEditions(item, q, qKey, lang) {
     } else if ((s >= 3 || !LANGUAGE_INPUT) && s - 0.5 > best) best = s - 0.5
   }
   return best
+}
+/** A bare name and no address of a page: an argument with a hyphen and no space is taken for a slug ("first-blood",
+ *  "the-godfather-q11"), and a slug keeps coming first. */
+const looksLikeSlug = (arg) => /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(String(arg ?? '').trim().toLowerCase())
+/** Asked in a language (1.8.2): the item that bears the name there. Those are the items whose name in the language
+ *  is the words asked (the name its edition shows, or a second name) TOGETHER with the items whose English name is
+ *  the words asked, because English titles are used in every language: in Spanish "The Godfather" still means the
+ *  film the edition lists as "El padrino", not the game that keeps its English name there. `better` puts the best
+ *  known first, so in German "Rambo" is First Blood (1982), which bears the name there and is the better known of
+ *  the two. Null when none bears it: the caller goes on as before. */
+function bearsNameIn(list, byN, byK, arg, lang, better) {
+  if (!editionNames || !lang || looksLikeSlug(arg)) return null
+  const pick = (key, at, map) => {
+    if (!key) return null
+    const found = new Set()
+    for (const item of map.get(key) ?? []) if (item.ln.some((x) => x[2] === lang && x[at] === key)) found.add(item)
+    for (const item of list) if ((at === 0 ? item._n : item._k) === key) found.add(item)
+    return found.size ? [...found].sort(better)[0] : null
+  }
+  return pick(norm(arg), 0, byN) || pick(loose(arg), 1, byK)
 }
 /** A production by a name an edition shows or its readers know: the name as written, then with punctuation aside,
  *  then followed by its year. The most widely covered namesake wins, as with the English names. */
@@ -1143,6 +1171,8 @@ function findTitle(arg) {
   const want = norm(arg)
   const asSlug = want.replace(/\s+/g, '-')
   return (
+    // 1.8.2: asked in a language, the production that bears the name in that language, before everything else.
+    (answerLang && bearsNameIn(titles, localTitleByN, localTitleByK, arg, answerLang, (a, b) => b.sitelinks - a.sitelinks)) ||
     titles.find((t) => t.slug === asSlug) ||
     titles.find((t) => t._n === want) ||
     // Slugs carry a Q-id when a name has a namesake ("arthur-q627438"), so an
@@ -1170,6 +1200,8 @@ function findLocation(arg) {
   const want = norm(arg)
   const asSlug = want.replace(/\s+/g, '-')
   return (
+    // 1.8.2: asked in a language, the place that bears the name in that language, before everything else.
+    (answerLang && bearsNameIn(locations, localPlaceByN, localPlaceByK, arg, answerLang, (a, b) => a.rank - b.rank)) ||
     locations.find((l) => l.slug === asSlug) ||
     locations.find((l) => l._n === want) ||
     locations.filter((l) => l.slug.startsWith(`${asSlug}-q`)).sort((a, b) => a.rank - b.rank)[0] ||
@@ -1850,7 +1882,7 @@ const instructions = () => {
         (editionNames
           ? ` A title or a place may be written in English, German, Spanish, French, Italian, Japanese, Korean, Polish or Portuguese, as the site's edition in that language shows it.` +
             (LANGUAGE_INPUT
-              ? ` When the person asking writes in one of those eight other languages, pass it as "language" (de, es, fr, it, ja, ko, pl, pt): every production and place then also carries local_name, the name that edition shows, and the page links lead to that edition.`
+              ? ` When the person asking writes in one of those eight other languages, pass it as "language" (de, es, fr, it, ja, ko, pl, pt): every production and place then also carries local_name, the name that edition shows, the page links lead to that edition, and a name is read as that language means it.`
               : '')
           : '')
   )
@@ -2279,8 +2311,17 @@ function searchPageIn(lang, asked) {
   }
   const { prods, places } = searchHits(q, lang)
   // As on the English page: the production that bears the name is given in full, else what the tools make of the
-  // words (a slug, a title with its year, a name of another edition), else the first found.
-  const best = prods[0] && prods[0][0] >= 5 ? prods[0][1] : (findTitle(q) ?? prods[0]?.[1] ?? null)
+  // words (a slug, a title with its year, a name of another edition), else the first found. The words are read in
+  // this page's language, as a tool reads them that is asked with it (1.8.2).
+  let best = prods[0] && prods[0][0] >= 5 ? prods[0][1] : null
+  if (!best) {
+    answerLang = lang
+    try {
+      best = findTitle(q) ?? prods[0]?.[1] ?? null
+    } finally {
+      answerLang = null
+    }
+  }
   const rest = prods.map((p) => p[1]).filter((t) => t !== best)
   const place = (loc, tail = '') => {
     const name = nameOf('places', loc)

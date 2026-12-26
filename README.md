@@ -130,7 +130,9 @@ Japanese, Korean, Polish or Portuguese edition of the site shows it: `Der Pate`,
 `language` (`de`, `es`, `fr`, `it`, `ja`, `ko`, `pl`, `pt`): each production and place of the answer then also
 carries `local_name`, the name that edition shows, a production `also_known_as` where its readers know it under
 further titles, and the links to pages of the site lead to that edition. Without `language` an answer is what it
-was. The names are in `names-i18n.json` beside the server (7.5 MB): for each language the title of the Wikipedia
+was. Since 1.8.2 a name asked with a language is looked for among that language's names and the English ones
+together, the best known first (in German `Rambo` is *First Blood*), and `local_name` is there for every production
+and place, also where the edition shows the English name. The names are in `names-i18n.json` beside the server (7.5 MB): for each language the title of the Wikipedia
 article in it, else a checked Wikidata label, exactly what the site's editions show. A copy that runs without the
 file answers in English only, as 1.7.0 did. One limit: the Portuguese Wikipedia keeps the original title for most
 films, so Brazilian and Portuguese release titles are known for about 5,000 productions, against 13,000 to 25,000
