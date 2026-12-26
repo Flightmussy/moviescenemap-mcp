@@ -24,6 +24,9 @@
  *   POST /mcp  naming a version this server does not speak → 400, UnsupportedProtocolVersion (-32022) with the
  *              list of the versions it does speak
  *   GET/DELETE /mcp              → 405 (no server-initiated streams)
+ *   GET  /mcp/server-card, /.well-known/ai-catalog.json, /search?q=…
+ *                                → plain documents beside the protocol (1.7.0): the server card, the AI catalog
+ *                                  and a page of search results; see "Plain addresses" below
  *
  * DIRECTORY READINESS (2026-11-05, the maker: "make it 100% proper"). Claude's
  * Connectors Directory refuses a tool without a `readOnlyHint` or
@@ -54,6 +57,7 @@
  *       node server.mjs --stdio      (away from the site, since 1.6.2: a start that finds no data file fetches
  *                                     the public copy once and keeps it; see fetchAtlasOnce)
  */
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -182,7 +186,14 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // site's own machine nothing changes at all, the file is there and nothing is fetched.
 // The number 1.6.1 was never this file's: one directory gave it to its own rebuild of 1.6.0 on 23 Dec 2026, so the
 // version after 1.6.0 is 1.6.2, and the number means the same thing everywhere.
-const VERSION = '1.6.2'
+// 1.7.0 (26 Dec 2026): three plain addresses beside the protocol, and names found more forgivingly.
+// (1) GET <endpoint>/server-card answers the MCP Server Card (SEP-2127) and GET /.well-known/ai-catalog.json the AI
+// Catalog that points at it: where this server is and which revisions it speaks, for a client that has only the
+// domain. (2) GET /search?q=<words> answers a page of results for readers and assistants that have only a web
+// address to go by. (3) A name is matched with its punctuation set aside as well ("winters bone" finds "Winter's
+// Bone"), and a year after a title picks the production of that year ("dune 1984"). The kind `manga`, which the
+// schema of search_productions has named all along, is no longer refused. No tool, description or field changed.
+const VERSION = '1.7.0'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -626,6 +637,17 @@ function loadData() {
   for (const t of titles) if (t.publishedPlaces.length > 1) t.publishedPlaces.sort((a, b) => a.loc.rank - b.loc.rank)
   for (const loc of locations) if (loc.publishedTitles.length > 1) loc.publishedTitles.sort((a, b) => (b.title.sitelinks || 0) - (a.title.sitelinks || 0))
 
+  // The two forms a name is matched in (nameScore): as written with accents and case aside, and with its
+  // punctuation aside as well. Made once here, read by every search.
+  for (const t of titles) {
+    t._n = norm(t.name)
+    t._k = loose(t.name)
+  }
+  for (const loc of locations) {
+    loc._n = norm(loc.name)
+    loc._k = loose(loc.name)
+  }
+
   descriptions = raw.descriptions ?? { locations: {}, titles: {} }
   invented = raw.invented ?? {}
   photoCredits = raw.photoCredits ?? {}
@@ -719,6 +741,26 @@ function norm(s) {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
+}
+/** A name with its punctuation set aside as well (1.7.0): apostrophes go, every other run of signs is one space,
+ *  so "Winter's Bone" and "winters bone" are the same words and "Spider-Man" is "spider man". */
+function loose(s) {
+  return norm(s)
+    .replace(/['’‘ʼ`´]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+/** How well a name answers a query (1.7.0). The three tiers of before on the name as written (accents and case
+ *  aside): the same, begins with, contains. Between them the same three with punctuation aside, and those match
+ *  whole words only: "e t" must not find every title that has an e before a t. */
+function nameScore(n, key, q, qKey) {
+  if (n === q) return 6
+  if (qKey && key === qKey) return 5
+  if (n.startsWith(q)) return 4
+  if (qKey && `${key} `.startsWith(`${qKey} `)) return 3
+  if (n.includes(q)) return 2
+  if (qKey && ` ${key} `.includes(` ${qKey} `)) return 1
+  return -1
 }
 /** The country names the loaded data holds, rebuilt when a reload swaps `locations`. */
 let countryNameSet = null
@@ -903,21 +945,35 @@ function findTitle(arg) {
   const asSlug = want.replace(/\s+/g, '-')
   return (
     titles.find((t) => t.slug === asSlug) ||
-    titles.find((t) => norm(t.name) === want) ||
+    titles.find((t) => t._n === want) ||
     // Slugs carry a Q-id when a name has a namesake ("arthur-q627438"), so an
     // exact slug lookup misses on the plain name. Fall back to the most widely
     // covered namesake rather than to nothing.
     titles.filter((t) => t.slug.startsWith(`${asSlug}-q`)).sort((a, b) => b.sitelinks - a.sitelinks)[0] ||
-    null
+    findTitleLoosely(arg)
   )
+}
+/** What the exact ways above did not find (1.7.0): the same name with its punctuation set aside, then a title
+ *  followed by its year ("dune 1984", "dune-1984", "Dune (1984)"), which picks the production of that year and
+ *  nothing else. The most widely covered namesake wins, as above. */
+function findTitleLoosely(arg) {
+  const key = loose(arg)
+  if (!key) return null
+  const byKey = (k) => titles.filter((t) => t._k === k).sort((a, b) => b.sitelinks - a.sitelinks)
+  const same = byKey(key)[0]
+  if (same) return same
+  const m = /^(.+) ((?:18|19|20)\d\d)$/.exec(key)
+  return (m && byKey(m[1]).find((t) => String(t.year) === m[2])) || null
 }
 function findLocation(arg) {
   const want = norm(arg)
   const asSlug = want.replace(/\s+/g, '-')
   return (
     locations.find((l) => l.slug === asSlug) ||
-    locations.find((l) => norm(l.name) === want) ||
+    locations.find((l) => l._n === want) ||
     locations.filter((l) => l.slug.startsWith(`${asSlug}-q`)).sort((a, b) => a.rank - b.rank)[0] ||
+    // 1.7.0: the same name with its punctuation set aside ("st johns" for "St. John's").
+    (loose(arg) && locations.filter((l) => l._k === loose(arg)).sort((a, b) => a.rank - b.rank)[0]) ||
     null
   )
 }
@@ -1079,17 +1135,14 @@ const TOOLS = [
       const q = norm(args.query)
       if (!q) return { error: 'query must be a non-empty string' }
       const kind = args.kind ? String(args.kind).toLowerCase() : null
-      if (kind && !['film', 'tv', 'game', 'anime'].includes(kind))
-        return { error: `Unknown kind "${args.kind}". Valid: film, tv, game, anime` }
+      if (kind && !['film', 'tv', 'game', 'anime', 'manga'].includes(kind))
+        return { error: `Unknown kind "${args.kind}". Valid: film, tv, game, anime, manga` }
       const limit = clampInt(args.limit, 10, 50)
+      const qKey = loose(args.query)
       const scored = []
       for (const t of titles) {
         if (kind && t.kind !== kind) continue
-        const n = norm(t.name)
-        let score = -1
-        if (n === q) score = 3
-        else if (n.startsWith(q)) score = 2
-        else if (n.includes(q)) score = 1
+        const score = nameScore(t._n, t._k, q, qKey)
         if (score < 0) continue
         scored.push([score, t])
       }
@@ -1170,15 +1223,12 @@ const TOOLS = [
       const cat = categoryOf(args.category)
       if (cat === undefined) return { error: `Unknown category "${args.category}". Valid: ${CATEGORY_KEYS.join(', ')}` }
       const limit = clampInt(args.limit, 10, 50)
+      const qKey = loose(args.query)
       const scored = []
       for (const loc of locations) {
         if (!matchesCountry(loc, args.country)) continue
         if (cat && loc.category !== cat) continue
-        const n = norm(loc.name)
-        let score = -1
-        if (n === q) score = 3
-        else if (n.startsWith(q)) score = 2
-        else if (n.includes(q)) score = 1
+        const score = nameScore(loc._n, loc._k, q, qKey)
         if (score < 0) continue
         scored.push([score, loc])
       }
@@ -1760,8 +1810,221 @@ function send(res, status, body, extra = {}) {
   res.end(body === undefined ? undefined : JSON.stringify(body))
 }
 
+/* ── Plain addresses beside the protocol (1.7.0) ──────────────────────────────
+ * Three documents a reader gets with a plain GET, without any exchange of the protocol:
+ *   <endpoint>/server-card          the MCP Server Card (SEP-2127; modelcontextprotocol/ext-server-card): who this
+ *                                   server is, where it answers and in which revisions of the protocol;
+ *   /.well-known/ai-catalog.json    the AI Catalog of the domain (Agent-Card/ai-catalog), which points at that card
+ *                                   and at the two open data files;
+ *   /search?q=<words>               a page of results for readers and assistants that have only a web address to
+ *                                   go by: productions and places by name, each with its page on the site, and for
+ *                                   the production that answers best its recorded places, each kind of evidence
+ *                                   under its own heading, as the tools give them.
+ * A card says nothing of tools, prompts or resources: those are listed by the protocol itself, and a client that
+ * finds the card and the live answer in disagreement is told by the standard to believe the live answer.
+ */
+const REGISTRY_NAME = 'com.moviescenemap/filming-locations'
+const CARD_DESCRIPTION = 'Where films and TV were shot, and where games, anime and manga are set. Wikidata, read only, CC0.'
+/** The address a reader reached this server by: the site's own behind its web server, else the host that was asked
+ *  (a copy somebody runs). PUBLIC_URL names it outright, for a copy behind another name. */
+function publicOrigin(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '')
+  const host = String(req.headers.host || '').toLowerCase()
+  return !host || /(^|\.)moviescenemap\.com$/.test(host) ? SITE_URL : `http://${host}`
+}
+const serverCard = (origin) => ({
+  $schema: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
+  name: REGISTRY_NAME,
+  version: VERSION,
+  title: 'Movie Scene Map',
+  description: CARD_DESCRIPTION,
+  websiteUrl: `${SITE_URL}/data/`,
+  icons: SERVER_ICONS,
+  repository: { url: 'https://github.com/Flightmussy/moviescenemap-mcp', source: 'github', id: '1338606585' },
+  remotes: [{ type: 'streamable-http', url: `${origin}/mcp`, supportedProtocolVersions: SUPPORTED }],
+})
+const aiCatalog = (origin) => ({
+  specVersion: '1.0',
+  entries: [
+    {
+      identifier: 'urn:air:moviescenemap.com:filming-locations:mcp',
+      displayName: 'Movie Scene Map',
+      type: 'application/mcp-server-card+json',
+      url: `${origin}/mcp/server-card`,
+      version: VERSION,
+    },
+    {
+      identifier: 'urn:air:moviescenemap.com:filming-locations:dataset',
+      displayName: 'Filming Locations of the World: the places',
+      description: 'Every place of the atlas with its coordinates, its kind and the productions recorded at it. CC0.',
+      type: 'application/geo+json',
+      url: `${SITE_URL}/data/filming-locations.geojson`,
+    },
+    {
+      identifier: 'urn:air:moviescenemap.com:productions:dataset',
+      displayName: 'Filming Locations of the World: the productions',
+      description: 'Every film, series, game, anime and manga of the atlas with its places and where each is recorded. CC0.',
+      type: 'text/csv',
+      url: `${SITE_URL}/data/productions.csv`,
+    },
+  ],
+})
+/** What the standard asks of a hosted card: open to browsers, an hour's cache, an entity tag that is honoured. */
+const DOC_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET',
+  'Access-Control-Allow-Headers': 'Content-Type, If-None-Match',
+  'Access-Control-Expose-Headers': 'ETag',
+  'Cache-Control': 'public, max-age=3600',
+}
+function sendDoc(req, res, doc, type) {
+  const text = JSON.stringify(doc, null, 2) + '\n'
+  const etag = `"${createHash('sha256').update(text).digest('hex').slice(0, 24)}"`
+  const headers = { ...DOC_HEADERS, ETag: etag }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, headers)
+    return res.end()
+  }
+  const asked = String(req.headers['if-none-match'] ?? '').split(',').map((s) => s.trim().replace(/^W\//, ''))
+  if (asked.includes(etag)) {
+    res.writeHead(304, headers)
+    return res.end()
+  }
+  res.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(text) })
+  res.end(req.method === 'HEAD' ? undefined : text)
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const PAGE_STYLE =
+  'body{font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;background:#0b1020;color:#ece9e0}' +
+  'a{color:#f2c14e}h1{font-size:1.5rem}h2{font-size:1.2rem;margin-top:2rem}h3{font-size:1rem;margin-bottom:.2rem}ul,ol{padding-left:1.2rem}li{margin:.25rem 0}' +
+  '.note{color:#aaa79d}input{font:inherit;padding:.4rem .6rem;width:55%}button{font:inherit;padding:.4rem .9rem}'
+const SEARCH_CAP = 20
+/** One production in full: its page, and its recorded places under the kind of evidence each has. */
+function productionDetail(t) {
+  const page = pageField(t).page
+  const place = (loc, tail = '') =>
+    `<li><a href="${SITE_URL}/locations/${esc(loc.slug)}/">${esc(loc.name)}</a>` +
+    `${loc.country && loc.country !== loc.name ? `, ${esc(loc.country)}` : ''}` +
+    `${isAreaDot(loc) ? ' (the whole area, no exact place)' : ''}${tail}</li>`
+  const more = (n) => (n > SEARCH_CAP ? `<p class="note">The first ${SEARCH_CAP} of ${n.toLocaleString('en-US')}.${page ? ' Its page has them all.' : ''}</p>` : '')
+  let h = `<h2>${esc(t.name)}${t.year ? ` (${esc(yearLabel(t))})` : ''}, ${esc(MEDIUM_LABEL[t.kind] ?? t.kind)}</h2>`
+  h += page
+    ? `<p><a href="${esc(page)}">Its page on Movie Scene Map</a></p>`
+    : '<p class="note">This production has no page of its own on the site. What is recorded for it stands here.</p>'
+  if (t.originWork) h += `<p>${esc(sourceNote(t))}</p>`
+  else if (isSet(t)) h += `<p>${esc(setInIntro(t))} The places below are where it is set, not where anything was filmed.</p>`
+  if (t.locations.length)
+    h +=
+      `<h3>${isSet(t) ? 'Set in' : 'Filmed at'}, per Wikidata (${t.locations.length})</h3>` +
+      `<ul>${t.locations.slice(0, SEARCH_CAP).map((l) => place(l)).join('')}</ul>${more(t.locations.length)}`
+  if (t.wikiLocations.length)
+    h +=
+      `<h3>Named in Wikipedia, weaker evidence (${t.wikiLocations.length})</h3>` +
+      `<p class="note">From ${esc(wikiEvidencePhrase(t))}, not from a Wikidata statement.</p>` +
+      `<ul>${t.wikiLocations.slice(0, SEARCH_CAP).map((l) => place(l)).join('')}</ul>${more(t.wikiLocations.length)}`
+  if (t.publishedPlaces.length)
+    h +=
+      `<h3>Named by a published source (${t.publishedPlaces.length})</h3>` +
+      `<ul>${t.publishedPlaces
+        .slice(0, SEARCH_CAP)
+        .map(({ loc, sources }) => place(loc, sources[0]?.publisher ? `, per ${esc(sources[0].publisher)}` : ''))
+        .join('')}</ul>${more(t.publishedPlaces.length)}`
+  if (t.regions.length) h += `<p>Recorded only as a whole country or region: ${esc(t.regions.join(', '))}.</p>`
+  if (!t.locations.length && !t.wikiLocations.length && !t.publishedPlaces.length && !t.regions.length)
+    h += '<p>No place is recorded for it.</p>'
+  return h
+}
+function searchPage(asked) {
+  const q = String(asked ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const doc = (title, body) =>
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    `<meta name="robots" content="noindex,follow"><title>${esc(title)}</title><style>${PAGE_STYLE}</style></head><body>` +
+    `<p><a href="${SITE_URL}/">Movie Scene Map</a></p>${body}` +
+    `<form action="/search/" method="get"><label>Search a film, a series, a game or a place <input name="q" value="${esc(q)}" maxlength="120"></label> <button>Search</button></form>` +
+    '<p class="note">Movie Scene Map records where films and series were filmed and where video games, anime and manga are set, built from Wikidata. ' +
+    'A place is not a scene: which scene was shot where is not recorded. ' +
+    `The same data is free to download at <a href="${SITE_URL}/data/">${SITE_URL}/data/</a> and answers assistants as an MCP server at ${SITE_URL}/mcp.</p></body></html>`
+  if (!q)
+    return doc(
+      'Search | Movie Scene Map',
+      '<h1>Search Movie Scene Map</h1><p>Put a name after <code>?q=</code> in this address, for example <a href="/search/?q=Skyfall">/search/?q=Skyfall</a>, or use the box.</p>',
+    )
+  const qn = norm(q)
+  const qk = loose(q)
+  const prods = []
+  const places = []
+  for (const t of titles) {
+    const s = nameScore(t._n, t._k, qn, qk)
+    if (s >= 0) prods.push([s, t])
+  }
+  for (const loc of locations) {
+    const s = nameScore(loc._n, loc._k, qn, qk)
+    if (s >= 0) places.push([s, loc])
+  }
+  prods.sort((a, b) => b[0] - a[0] || b[1].sitelinks - a[1].sitelinks)
+  places.sort((a, b) => b[0] - a[0] || a[1].rank - b[1].rank)
+  // One production is given in full: the one that bears the name asked for (the most widely covered of its
+  // namesakes), else what the tools make of the words (a slug, a title followed by its year), else the first found.
+  const best = prods[0] && prods[0][0] >= 5 ? prods[0][1] : (findTitle(q) ?? prods[0]?.[1] ?? null)
+  const rest = prods.map((p) => p[1]).filter((t) => t !== best)
+  const line = (t) => {
+    const page = pageField(t).page
+    const name = page ? `<a href="${esc(page)}">${esc(t.name)}</a>` : esc(t.name)
+    const n = t.locations.length + t.wikiLocations.length + t.publishedPlaces.length
+    return `<li>${name}${t.year ? ` (${esc(yearLabel(t))})` : ''}, ${esc(MEDIUM_LABEL[t.kind] ?? t.kind)}: ${n ? `${n} recorded ${n === 1 ? 'place' : 'places'}` : 'no exact place recorded'}${page ? '' : `, <a href="/search/?q=${encodeURIComponent(t.slug)}">see them</a>`}</li>`
+  }
+  let body = `<h1>Search results for &#34;${esc(q)}&#34;</h1>`
+  if (!best && !rest.length && !places.length)
+    body += '<p>Nothing on Movie Scene Map answers to that name. A film or a series is here only when Wikidata, Wikipedia or a published source records where it was filmed.</p>'
+  if (best) body += productionDetail(best)
+  if (rest.length)
+    body +=
+      `<h2>${best ? 'Other productions' : 'Productions'} (${rest.length.toLocaleString('en-US')})</h2>` +
+      `<ol>${rest.slice(0, SEARCH_CAP).map(line).join('')}</ol>` +
+      (rest.length > SEARCH_CAP ? `<p class="note">The first ${SEARCH_CAP}, the most widely known first. Add a word to narrow the list.</p>` : '')
+  if (places.length)
+    body +=
+      `<h2>Places (${places.length.toLocaleString('en-US')})</h2>` +
+      `<ol>${places
+        .slice(0, SEARCH_CAP)
+        .map(([, loc]) => {
+          const n = loc.titleCount + loc.publishedTitles.length
+          return `<li><a href="${SITE_URL}/locations/${esc(loc.slug)}/">${esc(loc.name)}</a>${loc.country && loc.country !== loc.name ? `, ${esc(loc.country)}` : ''} (${esc(CATEGORIES[loc.category]?.label ?? loc.category)}): ${n.toLocaleString('en-US')} ${n === 1 ? 'production' : 'productions'}</li>`
+        })
+        .join('')}</ol>` +
+      (places.length > SEARCH_CAP ? `<p class="note">The first ${SEARCH_CAP}, the most famous first.</p>` : '')
+  return doc(`Search results for "${q}" | Movie Scene Map`, body)
+}
+function sendSearch(req, res) {
+  let q = ''
+  try {
+    q = new URL(req.url, 'http://x').searchParams.get('q') ?? ''
+  } catch {
+    q = ''
+  }
+  const html = searchPage(q)
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
+    // A page of results is no page to index, and it must not be framed or scripted.
+    'X-Robots-Tag': 'noindex, follow',
+    'Cache-Control': 'public, max-age=300',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+  })
+  res.end(req.method === 'HEAD' ? undefined : html)
+}
+
 const server = createServer((req, res) => {
   const url = (req.url || '').split('?')[0]
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    // The older place some clients still ask for the card at is answered too; the standard names the first.
+    if (url === '/mcp/server-card' || url === '/server-card' || url === '/.well-known/mcp/server-card.json')
+      return sendDoc(req, res, serverCard(publicOrigin(req)), 'application/mcp-server-card+json')
+    if (url === '/.well-known/ai-catalog.json') return sendDoc(req, res, aiCatalog(publicOrigin(req)), 'application/ai-catalog+json')
+    if ((url === '/search' || url === '/search/') && req.method !== 'OPTIONS') return sendSearch(req, res)
+  }
   if (url !== '/mcp' && url !== '/') return send(res, 404, { error: 'not found — MCP endpoint is /mcp' })
   if (req.method === 'OPTIONS') return send(res, 204, undefined)
   if (req.method !== 'POST')

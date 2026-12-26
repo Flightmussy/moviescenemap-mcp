@@ -27,6 +27,16 @@ It is listed in the [official MCP registry](https://registry.modelcontextprotoco
 as `com.moviescenemap/filming-locations`. The older entry, `com.thefilmmap/filming-locations`,
 is marked deprecated there and names this one.
 
+**Plain addresses.** Since 1.7.0 the server also answers three plain GETs beside the protocol:
+
+- its [MCP Server Card](https://moviescenemap.com/mcp/server-card) (SEP-2127), which says where the server is
+  and which revisions of the protocol it speaks, at `<endpoint>/server-card`;
+- the [AI Catalog](https://moviescenemap.com/.well-known/ai-catalog.json) of the domain, which points at that
+  card and at the two open data files;
+- a search page for readers and assistants that have only a web address to go by:
+  `https://moviescenemap.com/search/?q=Skyfall`. It gives the production that bears the name with its recorded
+  places, each kind of evidence under its own heading, then other productions and places.
+
 **Protocol.** Two eras on one endpoint (since 1.4.0). The handshake revisions
 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25: a client opens with
 `initialize` and its revision is echoed when it is one of these. And revision
@@ -109,6 +119,10 @@ This is the part worth reading before wiring it into anything that writes prose.
 **A place is not a scene.** P915 records that a production filmed at a place and stops there. Which scene was shot where is not in the data and must not be inferred from it.
 
 **Three kinds of evidence, never merged.** Most links are Wikidata statements. Some are places named in a production's English Wikipedia *Filming* section, or a setting category its editors filed it under; those arrive in their own fields, labelled with the exact article and section they were read from. Say "per Wikipedia" when you repeat one. And since 1.3.0 some are places that only a published source names, such as a newspaper, a film office or a film archive: those arrive in `published_places` (for a production) and `filmed_here_per_published_sources` (for a place), each with its sources beside it (publisher, kind of record, link). Say "per" and the publisher when you repeat one.
+
+**A name is matched forgivingly, a year is not.** Accents, case and punctuation are set aside, so `winters bone`
+finds *Winter's Bone* and `spider man` finds *Spider-Man*. A year after a title (`dune 1984`) picks the production
+of that year and no other; when that year has none, the answer says so.
 
 **A country is a name or a two letter ISO code.** `IT` means Italy and nothing
 else, `UK` is read as `GB`, and a whole country name matches only itself.
