@@ -125,7 +125,8 @@ This is the part worth reading before wiring it into anything that writes prose.
 
 **Nine languages.** Since 1.8.0 a title or a place can be written as the German, Spanish, French, Italian,
 Japanese, Korean, Polish or Portuguese edition of the site shows it: `Der Pate`, `Le Parrain`, `El padrino` and
-`ゴッドファーザー` all find *The Godfather*, and `Eiffelturm` finds the Eiffel Tower. Six tools take an optional
+`ゴッドファーザー` all find *The Godfather*, and `Eiffelturm` finds the Eiffel Tower. Since 1.8.1 a country is found the same way
+(`Deutschland`, `Japon`), and by a few common names the data does not use (`USA`, `Türkiye`, `Holland`, `Czechia`). Six tools take an optional
 `language` (`de`, `es`, `fr`, `it`, `ja`, `ko`, `pl`, `pt`): each production and place of the answer then also
 carries `local_name`, the name that edition shows, a production `also_known_as` where its readers know it under
 further titles, and the links to pages of the site lead to that edition. Without `language` an answer is what it

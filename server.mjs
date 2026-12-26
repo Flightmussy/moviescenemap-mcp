@@ -199,7 +199,10 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // as before. (2) Six tools take an optional `language`: the productions and places of the answer then carry
 // `local_name`, the name that edition shows, and every link to a page of the site leads to that edition. Without
 // it an answer is what it was. (3) GET /<language>/search?q= answers the page of results in that language.
-const VERSION = '1.8.0'
+// 1.8.1 (26 Dec 2026): a country is found by its name in the site's eight other languages ("Deutschland", "Japon")
+// and by a few common names the data does not use ("USA", "Türkiye", "Holland", "Czechia"). A country that is
+// none gives an empty list, as before.
+const VERSION = '1.8.1'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -493,6 +496,8 @@ let localTitleByN = new Map()
 let localTitleByK = new Map()
 let localPlaceByN = new Map()
 let localPlaceByK = new Map()
+/** A country's name in the eight other languages to its ISO code, lower case (1.8.1). */
+let localCountryIso = new Map()
 /** The language the answer in the making was asked for (a tool call, a page of results), else null. Every tool is
  *  one synchronous function, so one variable set before it runs and cleared after it cannot leak into another. */
 let answerLang = null
@@ -506,6 +511,7 @@ function attachEditionNames() {
   localTitleByK = new Map()
   localPlaceByN = new Map()
   localPlaceByK = new Map()
+  localCountryIso = new Map()
   for (const t of titles) t.ln = null
   for (const loc of locations) loc.ln = null
   const file = [process.env.NAMES_JSON, join(dirname(DATA), 'names-i18n.json'), NAMES_BESIDE].filter(Boolean).find((p) => exists(p))
@@ -545,6 +551,11 @@ function attachEditionNames() {
   }
   const nt = attach(parsed.titles, new Map(titles.map((t) => [t.qid, t])), localTitleByN, localTitleByK)
   const np = attach(parsed.places, new Map(locations.map((l) => [l.qid, l])), localPlaceByN, localPlaceByK)
+  for (const lang of EDITIONS)
+    for (const [iso, name] of Object.entries(parsed.countries?.[lang] ?? {})) {
+      const n = typeof name === 'string' ? norm(name).trim() : ''
+      if (n && !localCountryIso.has(n)) localCountryIso.set(n, iso.toLowerCase())
+    }
   editionNames = parsed
   log(`filmmap-mcp: ${nt} names of productions and ${np} names of places in ${EDITIONS.length} more languages from ${file}`)
 }
@@ -943,6 +954,20 @@ function countryNames() {
 }
 /** Common two letter names that are not the ISO code. */
 const ISO_ALIAS = { uk: 'gb' }
+/** Common names of a country that the data does not use, to its ISO code (1.8.1): "USA" found nothing, and so
+ *  did the name Turkey gave itself. Kept short on purpose: names that are a country's beyond doubt. */
+const COUNTRY_ALIAS = {
+  usa: 'us',
+  'u.s.': 'us',
+  'u.s.a.': 'us',
+  'united states of america': 'us',
+  turkiye: 'tr',
+  holland: 'nl',
+  czechia: 'cz',
+  britain: 'gb',
+  'great britain': 'gb',
+  uae: 'ae',
+}
 function matchesCountry(loc, want) {
   if (!want) return true
   const w = norm(want).trim()
@@ -953,6 +978,9 @@ function matchesCountry(loc, want) {
   // A whole name matches itself only ("Niger" is not "Nigeria", "Guinea" is not
   // "Papua New Guinea"); anything else matches as a fragment of a name.
   if (countryNames().has(w)) return norm(loc.country) === w
+  // 1.8.1: a common name the data does not use, or the country's name in one of the site's other languages.
+  const iso = COUNTRY_ALIAS[w] ?? localCountryIso.get(w)
+  if (iso) return norm(loc.iso) === iso
   return norm(loc.country).includes(w)
 }
 function categoryOf(arg) {
