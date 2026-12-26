@@ -193,7 +193,13 @@ const ERR_UNSUPPORTED_VERSION = -32022
 // address to go by. (3) A name is matched with its punctuation set aside as well ("winters bone" finds "Winter's
 // Bone"), and a year after a title picks the production of that year ("dune 1984"). The kind `manga`, which the
 // schema of search_productions has named all along, is no longer refused. No tool, description or field changed.
-const VERSION = '1.7.0'
+// 1.8.0 (26 Dec 2026): the eight other languages of the site. (1) A production and a place are found under the
+// name the German, Spanish, French, Italian, Japanese, Korean, Polish or Portuguese edition shows ("Der Pate",
+// "Le Parrain", "El padrino"), from names-i18n.json beside this file; what an English name found before, it finds
+// as before. (2) Six tools take an optional `language`: the productions and places of the answer then carry
+// `local_name`, the name that edition shows, and every link to a page of the site leads to that edition. Without
+// it an answer is what it was. (3) GET /<language>/search?q= answers the page of results in that language.
+const VERSION = '1.8.0'
 const STDIO = process.argv.includes('--stdio')
 
 // On stdio, stdout carries the protocol — every log line must go to stderr.
@@ -467,6 +473,164 @@ function livePage(path) {
   return ok ? `${SITE_URL}/${path}/` : null
 }
 
+/* ── The names of the eight other editions (1.8.0) ──────────────────────────────────────────────────────────────
+ * The site has nine languages, and until 1.7.0 this server knew a production and a place under the English name
+ * only: "Der Pate", "Le Parrain", "El padrino", "ゴッドファーザー" all answered "not found" (17 of 17 local titles
+ * asked on the live endpoint on 26 Dec 2026). names-i18n.json (mcp/build-names.mjs makes it from the tables the
+ * editions are built from) holds, by Wikidata id, the name each edition SHOWS where it is another than the English
+ * one, the second names of productions, the countries, and the wording of the search page. It is read from
+ * NAMES_JSON, else beside the data file, else beside this file. A copy that runs without it answers as 1.7.0 did.
+ */
+const EDITIONS = ['de', 'es', 'fr', 'it', 'ja', 'ko', 'pl', 'pt']
+const NUM_LOCALE = { de: 'de-DE', es: 'es-ES', fr: 'fr-FR', it: 'it-IT', ja: 'ja-JP', ko: 'ko-KR', pl: 'pl-PL', pt: 'pt-BR' }
+const NAMES_BESIDE = fileURLToPath(new URL('./names-i18n.json', import.meta.url))
+/** `language` as an input of the tools that return productions and places: their names as the edition of that
+ *  language shows them, and links to that edition's pages. Without it a name is still FOUND in every language. */
+const LANGUAGE_INPUT = true
+const LANGUAGE_TOOLS = new Set(['where_was_it_filmed', 'search_productions', 'what_was_filmed_here', 'search_locations', 'locations_near', 'top_locations'])
+let editionNames = null
+let localTitleByN = new Map()
+let localTitleByK = new Map()
+let localPlaceByN = new Map()
+let localPlaceByK = new Map()
+/** The language the answer in the making was asked for (a tool call, a page of results), else null. Every tool is
+ *  one synchronous function, so one variable set before it runs and cleared after it cannot leak into another. */
+let answerLang = null
+/** Country name to ISO code, from the places; made when the first page in a language is asked for. */
+let isoOfCountry = null
+
+function attachEditionNames() {
+  editionNames = null
+  isoOfCountry = null
+  localTitleByN = new Map()
+  localTitleByK = new Map()
+  localPlaceByN = new Map()
+  localPlaceByK = new Map()
+  for (const t of titles) t.ln = null
+  for (const loc of locations) loc.ln = null
+  const file = [process.env.NAMES_JSON, join(dirname(DATA), 'names-i18n.json'), NAMES_BESIDE].filter(Boolean).find((p) => exists(p))
+  if (!file) return log('filmmap-mcp: no names-i18n.json found, names are matched in English only')
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (e) {
+    return console.error(`filmmap-mcp: ${file} could not be read (${e.message}); names are matched in English only`)
+  }
+  if (!parsed || typeof parsed.titles !== 'object' || typeof parsed.places !== 'object')
+    return console.error(`filmmap-mcp: ${file} is not the table of names; names are matched in English only`)
+  const put = (map, key, item) => {
+    if (!key) return
+    const had = map.get(key)
+    if (!had) map.set(key, [item])
+    else if (!had.includes(item)) had.push(item)
+  }
+  const attach = (table, byQid, byN, byK) => {
+    let count = 0
+    for (const lang of EDITIONS) {
+      for (const [qid, held] of Object.entries(table?.[lang] ?? {})) {
+        const item = byQid.get(qid)
+        if (!item) continue
+        for (const name of Array.isArray(held) ? held : [held]) {
+          if (typeof name !== 'string' || !name) continue
+          const n = norm(name)
+          const k = loose(name)
+          ;(item.ln ??= []).push([n, k, lang])
+          put(byN, n, item)
+          put(byK, k, item)
+          count++
+        }
+      }
+    }
+    return count
+  }
+  const nt = attach(parsed.titles, new Map(titles.map((t) => [t.qid, t])), localTitleByN, localTitleByK)
+  const np = attach(parsed.places, new Map(locations.map((l) => [l.qid, l])), localPlaceByN, localPlaceByK)
+  editionNames = parsed
+  log(`filmmap-mcp: ${nt} names of productions and ${np} names of places in ${EDITIONS.length} more languages from ${file}`)
+}
+/** The name an edition shows for a production ('titles') or a place ('places'), where it is another than the English one. */
+function editionName(table, qid, lang) {
+  const held = editionNames?.[table]?.[lang]?.[qid]
+  const name = Array.isArray(held) ? held[0] : held
+  return typeof name === 'string' && name ? name : null
+}
+/** The further titles an edition's readers know a production by (its second names, 11 Dec 2026): what Spain and
+ *  Spanish America, or Brazil and Portugal, call a film the edition shows under its original title. */
+function editionSecondNames(qid, lang) {
+  const held = editionNames?.titles?.[lang]?.[qid]
+  return Array.isArray(held) ? held.slice(1).filter((n) => typeof n === 'string' && n) : []
+}
+/** While an answer is made for a language: `local_name`, the name its edition shows where that is another than the
+ *  English one, and for a production `also_known_as`, its second names in that language. */
+function editionNameField(table, item) {
+  if (!answerLang) return {}
+  const name = editionName(table, item.qid, answerLang)
+  const also = table === 'titles' ? editionSecondNames(item.qid, answerLang) : []
+  return { ...(name && name !== item.name ? { local_name: name } : {}), ...(also.length ? { also_known_as: also } : {}) }
+}
+/** What a caller gave as `language`: one of the eight editions, by its first two letters ("pt-BR" is pt), else null
+ *  (English, an unknown language and nothing at all are answered as before). */
+function askedLanguage(v) {
+  const l = String(v ?? '').trim().toLowerCase().slice(0, 2)
+  return EDITIONS.includes(l) ? l : null
+}
+/** The sections every edition has under its own prefix, page for page (26 Dec 2026: the nine trees hold the same
+ *  30,596 film, 841 series, 2,168 game, 409 anime, 380 manga and 40,819 place pages). */
+const EDITION_SECTIONS = new Set(['film', 'series', 'game', 'anime', 'manga', 'locations', 'places', 'scenes'])
+/** The same answer with every link to a page of the site led to the edition of `lang`. Files, the data service and
+ *  links to other sites stay as they are. */
+function inEdition(value, lang) {
+  if (typeof value === 'string') {
+    if (!value.startsWith(`${SITE_URL}/`)) return value
+    const rest = value.slice(SITE_URL.length + 1)
+    if (rest.startsWith('#')) return `${SITE_URL}/${lang}/${rest}`
+    return EDITION_SECTIONS.has(rest.split('/')[0]) && rest.endsWith('/') ? `${SITE_URL}/${lang}/${rest}` : value
+  }
+  if (Array.isArray(value)) return value.map((v) => inEdition(v, lang))
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = inEdition(v, lang)
+    return out
+  }
+  return value
+}
+/** How well a production or a place answers a query, its names in the editions counted (1.8.0). The English name
+ *  scores as nameScore gives it. A name of the language asked for scores the same. A name of another language
+ *  scores half a step lower, and only when the words are the name or its beginning: "pate" must not bring up every
+ *  title of every language that has those letters somewhere, but with German asked for it finds "Der Pate". */
+function scoreInEditions(item, q, qKey, lang) {
+  let best = nameScore(item._n, item._k, q, qKey)
+  if (!item.ln || best >= 6) return best
+  for (const [n, k, l] of item.ln) {
+    const s = nameScore(n, k, q, qKey)
+    if (s < 0) continue
+    if (l === lang) {
+      if (s > best) best = s
+    } else if ((s >= 3 || !LANGUAGE_INPUT) && s - 0.5 > best) best = s - 0.5
+  }
+  return best
+}
+/** A production by a name an edition shows or its readers know: the name as written, then with punctuation aside,
+ *  then followed by its year. The most widely covered namesake wins, as with the English names. */
+function findTitleByEditionName(arg) {
+  if (!editionNames) return null
+  const top = (list) => (list?.length ? [...list].sort((a, b) => b.sitelinks - a.sitelinks)[0] : null)
+  const key = loose(arg)
+  const m = /^(.+) ((?:18|19|20)\d\d)$/.exec(key)
+  return (
+    top(localTitleByN.get(norm(arg))) ||
+    (key && top(localTitleByK.get(key))) ||
+    (m && top((localTitleByK.get(m[1]) ?? []).filter((t) => String(t.year) === m[2]))) ||
+    null
+  )
+}
+function findPlaceByEditionName(arg) {
+  if (!editionNames) return null
+  const top = (list) => (list?.length ? [...list].sort((a, b) => a.rank - b.rank)[0] : null)
+  const key = loose(arg)
+  return top(localPlaceByN.get(norm(arg))) || (key && top(localPlaceByK.get(key))) || null
+}
+
 function loadData() {
   pageSeen.clear()
   areaFiguresCache = null
@@ -648,6 +812,9 @@ function loadData() {
     loc._k = loose(loc.name)
   }
 
+  // The names the eight other editions show, attached to the rows just made (1.8.0).
+  attachEditionNames()
+
   descriptions = raw.descriptions ?? { locations: {}, titles: {} }
   invented = raw.invented ?? {}
   photoCredits = raw.photoCredits ?? {}
@@ -747,7 +914,9 @@ function norm(s) {
 function loose(s) {
   return norm(s)
     .replace(/['’‘ʼ`´]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    // \p{M} stays (1.8.0): outside Latin a mark is part of a letter (the voicing of a kana, a Thai tone), and the
+    // accents of Latin letters are gone already.
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim()
 }
 /** How well a name answers a query (1.7.0). The three tiers of before on the name as written (accents and case
@@ -803,6 +972,7 @@ function yearLabel(t) {
 function placeBrief(loc) {
   return {
     name: loc.name,
+    ...editionNameField('places', loc),
     slug: loc.slug,
     category: loc.category,
     category_label: CATEGORIES[loc.category]?.label ?? loc.category,
@@ -915,6 +1085,7 @@ function inventedNote(t, loc) {
 function titleBrief(t) {
   return {
     name: t.name,
+    ...editionNameField('titles', t),
     slug: t.slug,
     kind: t.kind,
     kind_label: MEDIUM_LABEL[t.kind] ?? t.kind,
@@ -950,7 +1121,9 @@ function findTitle(arg) {
     // exact slug lookup misses on the plain name. Fall back to the most widely
     // covered namesake rather than to nothing.
     titles.filter((t) => t.slug.startsWith(`${asSlug}-q`)).sort((a, b) => b.sitelinks - a.sitelinks)[0] ||
-    findTitleLoosely(arg)
+    findTitleLoosely(arg) ||
+    // 1.8.0: a name one of the eight other editions shows, or a second name its readers know.
+    findTitleByEditionName(arg)
   )
 }
 /** What the exact ways above did not find (1.7.0): the same name with its punctuation set aside, then a title
@@ -974,6 +1147,8 @@ function findLocation(arg) {
     locations.filter((l) => l.slug.startsWith(`${asSlug}-q`)).sort((a, b) => a.rank - b.rank)[0] ||
     // 1.7.0: the same name with its punctuation set aside ("st johns" for "St. John's").
     (loose(arg) && locations.filter((l) => l._k === loose(arg)).sort((a, b) => a.rank - b.rank)[0]) ||
+    // 1.8.0: the name one of the eight other editions shows ("Eiffelturm", "Torre Eiffel").
+    findPlaceByEditionName(arg) ||
     null
   )
 }
@@ -1058,6 +1233,7 @@ const TOOLS = [
       const limit = clampInt(args.limit, 50, 200)
       return {
         name: t.name,
+        ...editionNameField('titles', t),
         kind: t.kind,
         kind_label: MEDIUM_LABEL[t.kind] ?? t.kind,
         relation: relationOf(t),
@@ -1142,7 +1318,7 @@ const TOOLS = [
       const scored = []
       for (const t of titles) {
         if (kind && t.kind !== kind) continue
-        const score = nameScore(t._n, t._k, q, qKey)
+        const score = scoreInEditions(t, q, qKey, answerLang)
         if (score < 0) continue
         scored.push([score, t])
       }
@@ -1228,7 +1404,7 @@ const TOOLS = [
       for (const loc of locations) {
         if (!matchesCountry(loc, args.country)) continue
         if (cat && loc.category !== cat) continue
-        const score = nameScore(loc._n, loc._k, q, qKey)
+        const score = scoreInEditions(loc, q, qKey, answerLang)
         if (score < 0) continue
         scored.push([score, loc])
       }
@@ -1453,6 +1629,16 @@ const TOOLS = [
   },
 ]
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
+/* `language` on the tools that return productions and places (1.8.0; LANGUAGE_INPUT and LANGUAGE_TOOLS above). */
+if (LANGUAGE_INPUT)
+  for (const tool of TOOLS)
+    if (LANGUAGE_TOOLS.has(tool.name))
+      tool.inputSchema.properties.language = {
+        type: 'string',
+        enum: ['en', ...EDITIONS],
+        description:
+          'Optional: the language of the person asking, when it is German (de), Spanish (es), French (fr), Italian (it), Japanese (ja), Korean (ko), Polish (pl) or Portuguese (pt). Each production and place then also carries `local_name`, the name the edition of the site in that language shows (and a production `also_known_as`, further titles its readers know it by), and page links lead to that edition. A title or a place can be written in any of these languages with or without it.',
+      }
 
 /* ── Prompts and resources (1.6.0) ────────────────────────────────────────── */
 /** The two rules of this file, as a person asking would say them to an assistant. Every prompt ends with them. */
@@ -1631,7 +1817,14 @@ const instructions = () => {
         `Use where_was_it_filmed for the main question, what_was_filmed_here for the inverse, locations_near for ` +
         `"what was filmed near me" (it takes coordinates, so geocode a place name first), search_productions to resolve ` +
         `a title you are unsure of and search_locations for places, top_locations and list_countries for coverage, and ` +
-        `get_statistics for aggregate claims. A production or a place links its page on ${SITE_URL} where the site has one.`
+        `get_statistics for aggregate claims. A production or a place links its page on ${SITE_URL} where the site has one.` +
+        // 1.8.0, and only where the table of names is loaded: a copy without it must not promise what it cannot do.
+        (editionNames
+          ? ` A title or a place may be written in English, German, Spanish, French, Italian, Japanese, Korean, Polish or Portuguese, as the site's edition in that language shows it.` +
+            (LANGUAGE_INPUT
+              ? ` When the person asking writes in one of those eight other languages, pass it as "language" (de, es, fr, it, ja, ko, pl, pt): every production and place then also carries local_name, the name that edition shows, and the page links lead to that edition.`
+              : '')
+          : '')
   )
 }
 
@@ -1709,10 +1902,17 @@ function handleRpc(msg, modern = false) {
     if (JSON.stringify(params?.arguments ?? {}).length > 4000) return { __rpcError: { code: -32602, message: 'Arguments too large' } }
     freshData()
     let out
+    // 1.8.0: the language the caller names. Its names and its edition's links go into the answer (editionNameField,
+    // inEdition); the variable is cleared whatever happens, so the next call starts clean.
+    const args = params?.arguments ?? {}
+    answerLang = LANGUAGE_INPUT && LANGUAGE_TOOLS.has(toolName) && args && typeof args === 'object' ? askedLanguage(args.language) : null
     try {
-      out = tool.run(params?.arguments ?? {})
+      out = tool.run(args)
+      if (answerLang && out && typeof out === 'object' && !('error' in out)) out = inEdition(out, answerLang)
     } catch (e) {
       return { content: [{ type: 'text', text: `Tool failed: ${e.message}` }], isError: true }
+    } finally {
+      answerLang = null
     }
     const isError = Boolean(out && typeof out === 'object' && 'error' in out)
     const text = { content: [{ type: 'text', text: JSON.stringify(out, null, 1) }], isError }
@@ -1950,20 +2150,7 @@ function searchPage(asked) {
       'Search | Movie Scene Map',
       '<h1>Search Movie Scene Map</h1><p>Put a name after <code>?q=</code> in this address, for example <a href="/search/?q=Skyfall">/search/?q=Skyfall</a>, or use the box.</p>',
     )
-  const qn = norm(q)
-  const qk = loose(q)
-  const prods = []
-  const places = []
-  for (const t of titles) {
-    const s = nameScore(t._n, t._k, qn, qk)
-    if (s >= 0) prods.push([s, t])
-  }
-  for (const loc of locations) {
-    const s = nameScore(loc._n, loc._k, qn, qk)
-    if (s >= 0) places.push([s, loc])
-  }
-  prods.sort((a, b) => b[0] - a[0] || b[1].sitelinks - a[1].sitelinks)
-  places.sort((a, b) => b[0] - a[0] || a[1].rank - b[1].rank)
+  const { prods, places } = searchHits(q, null)
   // One production is given in full: the one that bears the name asked for (the most widely covered of its
   // namesakes), else what the tools make of the words (a slug, a title followed by its year), else the first found.
   const best = prods[0] && prods[0][0] >= 5 ? prods[0][1] : (findTitle(q) ?? prods[0]?.[1] ?? null)
@@ -1996,16 +2183,155 @@ function searchPage(asked) {
       (places.length > SEARCH_CAP ? `<p class="note">The first ${SEARCH_CAP}, the most famous first.</p>` : '')
   return doc(`Search results for "${q}" | Movie Scene Map`, body)
 }
-function sendSearch(req, res) {
+/** What a search finds, the best first: productions by how widely Wikipedia covers them, places by fame. The names
+ *  the editions show count too (scoreInEditions); `lang` is the language the page or the caller asked in, or null. */
+function searchHits(q, lang) {
+  const qn = norm(q)
+  const qk = loose(q)
+  const prods = []
+  const places = []
+  for (const t of titles) {
+    const s = scoreInEditions(t, qn, qk, lang)
+    if (s >= 0) prods.push([s, t])
+  }
+  for (const loc of locations) {
+    const s = scoreInEditions(loc, qn, qk, lang)
+    if (s >= 0) places.push([s, loc])
+  }
+  prods.sort((a, b) => b[0] - a[0] || b[1].sitelinks - a[1].sitelinks)
+  places.sort((a, b) => b[0] - a[0] || a[1].rank - b[1].rank)
+  return { prods, places }
+}
+
+/* ── The search page in an edition's language (1.8.0) ───────────────────────────────────────────────────────────
+ * /de/search/?q=, /ja/search/?q= and so on: the page of /search/ for a reader or an assistant that asks in one of
+ * the eight other languages. Names are the ones that edition shows, links lead to that edition's pages, and the
+ * wording is the edition's own: every heading and sentence but a handful is a string of the site's tables
+ * (mcp/build-names.mjs says which), so the page says a thing the way the edition's pages say it. A count stands
+ * after its label ("Orte: 3"), because one plural form does not serve every language.
+ */
+/** Whether the search page can be given in `lang`: the table of names is loaded and holds that edition's wording. */
+const speaks = (lang) => Boolean(editionNames?.strings?.[lang])
+function searchPageIn(lang, asked) {
+  const q = String(asked ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const S = editionNames.strings[lang]
+  const E = editionNames.strings.en ?? {}
+  const s = (key, vars = {}) => String(S[key] ?? E[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m))
+  // A string that is a label in the site's tables may stand without its stop; as a sentence here it gets one.
+  const full = lang === 'ja' ? '。' : '.'
+  const stop = (t) => (/[.。!?]$/.test(t) ? t : t + full)
+  const colon = lang === 'ja' ? '：' : lang === 'fr' ? ' : ' : ': '
+  const num = (n) => n.toLocaleString(NUM_LOCALE[lang])
+  const home = `${SITE_URL}/${lang}`
+  const nameOf = (table, item) => editionName(table, item.qid, lang) ?? item.name
+  if (!isoOfCountry) {
+    isoOfCountry = new Map()
+    for (const l of locations) if (l.country && l.iso && !isoOfCountry.has(l.country)) isoOfCountry.set(l.country, l.iso)
+  }
+  const countryOf = (name, iso) => editionNames.countries?.[lang]?.[iso ?? isoOfCountry.get(name)] ?? name
+  const kindOf = (t) => s(`kind.${t.kind}`)
+  const catOf = (loc) => S[`cat.${loc.category}`] ?? E[`cat.${loc.category}`] ?? CATEGORIES[loc.category]?.label ?? loc.category
+  const pageOf = (t) => {
+    const page = pageField(t).page
+    return page ? inEdition(page, lang) : null
+  }
+  const doc = (title, body) =>
+    `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<meta name="robots" content="noindex,follow"><title>${esc(title)}</title><style>${PAGE_STYLE}</style></head><body>` +
+    `<p><a href="${home}/">Movie Scene Map</a></p>${body}` +
+    `<form action="/${lang}/search/" method="get"><label>${esc(s('label'))} <input name="q" value="${esc(q)}" maxlength="120"></label> <button>${esc(s('button'))}</button></form>` +
+    `<p class="note">${esc(stop(s('about')))} ${esc(stop(s('scene')))} ${esc(stop(s('data')))} ` +
+    `<a href="${home}/data/">${home}/data/</a> · ${SITE_URL}/mcp</p></body></html>`
+  if (!q) {
+    const [before, after = ''] = s('hint').split('{example}')
+    return doc(
+      `${s('searchTitle')} | Movie Scene Map`,
+      `<h1>${esc(s('searchTitle'))}</h1><p>${esc(before)}<a href="/${lang}/search/?q=Skyfall">/${lang}/search/?q=Skyfall</a>${esc(after)}</p>`,
+    )
+  }
+  const { prods, places } = searchHits(q, lang)
+  // As on the English page: the production that bears the name is given in full, else what the tools make of the
+  // words (a slug, a title with its year, a name of another edition), else the first found.
+  const best = prods[0] && prods[0][0] >= 5 ? prods[0][1] : (findTitle(q) ?? prods[0]?.[1] ?? null)
+  const rest = prods.map((p) => p[1]).filter((t) => t !== best)
+  const place = (loc, tail = '') => {
+    const name = nameOf('places', loc)
+    const country = loc.country ? countryOf(loc.country, loc.iso) : ''
+    return (
+      `<li><a href="${home}/locations/${esc(loc.slug)}/">${esc(name)}</a>${country && country !== name ? `, ${esc(country)}` : ''}` +
+      `${isAreaDot(loc) ? ` (${esc(s('wholeArea'))})` : ''}${tail}</li>`
+    )
+  }
+  const showing = (n) => (n > SEARCH_CAP ? `<p class="note">${esc(s('showing', { n: SEARCH_CAP, total: num(n) }))}</p>` : '')
+  const list = (items, each) => `<ul>${items.slice(0, SEARCH_CAP).map(each).join('')}</ul>${showing(items.length)}`
+  const detail = (t) => {
+    const name = nameOf('titles', t)
+    const page = pageOf(t)
+    // Under the name the edition shows: the titles its readers know it by, then the English name, kind and year.
+    const under = [...editionSecondNames(t.qid, lang), ...(name !== t.name ? [t.name] : []), kindOf(t), ...(t.year ? [yearLabel(t)] : [])]
+    let h = `<h2>${esc(name)}</h2><p class="note">${under.map(esc).join(' · ')}</p>`
+    h += page ? `<p><a href="${esc(page)}">${esc(s('fullPage'))}</a></p>` : `<p class="note">${esc(s('noPage'))}</p>`
+    // What is set somewhere is never called filmed there, in any language: the edition's own sentence says so.
+    if (!t.originWork && isSet(t) && t.locations.length) h += `<p>${esc(stop(s(t.kind === 'game' ? 'gameNote' : 'drawnNote')))}</p>`
+    if (t.locations.length)
+      h +=
+        `<h3>${esc(t.originWork ? `${s('sourceSet')} · ${t.originWork}` : `${s(isSet(t) ? 'whereSet' : 'filmingLocations')} · Wikidata`)} (${num(t.locations.length)})</h3>` +
+        list(t.locations, (l) => place(l))
+    if (t.wikiLocations.length)
+      h +=
+        `<h3>${esc(s('namedInWikipedia'))} (${num(t.wikiLocations.length)})</h3><p class="note">${esc(stop(s('weaker')))}</p>` +
+        list(t.wikiLocations, (l) => place(l))
+    if (t.publishedPlaces.length)
+      h +=
+        `<h3>${esc(s('published'))} (${num(t.publishedPlaces.length)})</h3>` +
+        list(t.publishedPlaces, ({ loc, sources }) => place(loc, sources[0]?.publisher ? ` (${esc(sources[0].publisher)})` : ''))
+    if (t.regions.length) h += `<p>${esc(s('countryLevel'))}${colon}${esc(t.regions.map((r) => countryOf(r)).join(', '))}${full}</p>`
+    if (!t.locations.length && !t.wikiLocations.length && !t.publishedPlaces.length && !t.regions.length) h += `<p>${esc(stop(s('noPlace')))}</p>`
+    return h
+  }
+  const line = (t) => {
+    const name = nameOf('titles', t)
+    const page = pageOf(t)
+    const n = t.locations.length + t.wikiLocations.length + t.publishedPlaces.length
+    return (
+      `<li>${page ? `<a href="${esc(page)}">${esc(name)}</a>` : esc(name)}${name !== t.name ? ` (${esc(t.name)})` : ''}, ${esc(kindOf(t))}` +
+      `${t.year ? ` · ${esc(yearLabel(t))}` : ''} · ${n ? `${esc(s('places'))}${colon}${num(n)}` : esc(s('noExact'))}` +
+      `${page ? '' : `, <a href="/${lang}/search/?q=${encodeURIComponent(t.slug)}">${esc(s('seeThem'))}</a>`}</li>`
+    )
+  }
+  let body = `<h1>${esc(s('results', { q }))}</h1>`
+  if (!best && !rest.length && !places.length) body += `<p>${esc(stop(s('nothing')))}</p>`
+  if (best) body += detail(best)
+  if (rest.length)
+    body += `<h2>${esc(s(best ? 'other' : 'productions'))} (${num(rest.length)})</h2><ol>${rest.slice(0, SEARCH_CAP).map(line).join('')}</ol>${showing(rest.length)}`
+  if (places.length)
+    body +=
+      `<h2>${esc(s('places'))} (${num(places.length)})</h2>` +
+      `<ol>${places
+        .slice(0, SEARCH_CAP)
+        .map(([, loc]) => {
+          const name = nameOf('places', loc)
+          const country = loc.country ? countryOf(loc.country, loc.iso) : ''
+          const n = loc.titleCount + loc.publishedTitles.length
+          return (
+            `<li><a href="${home}/locations/${esc(loc.slug)}/">${esc(name)}</a>${country && country !== name ? `, ${esc(country)}` : ''} ` +
+            `(${esc(catOf(loc))}) · ${esc(s('productions'))}${colon}${num(n)}</li>`
+          )
+        })
+        .join('')}</ol>${showing(places.length)}`
+  return doc(`${s('results', { q })} | Movie Scene Map`, body)
+}
+function sendSearch(req, res, lang = null) {
   let q = ''
   try {
     q = new URL(req.url, 'http://x').searchParams.get('q') ?? ''
   } catch {
     q = ''
   }
-  const html = searchPage(q)
+  const html = lang ? searchPageIn(lang, q) : searchPage(q)
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
+    'Content-Language': lang ?? 'en',
     'Content-Length': Buffer.byteLength(html),
     // A page of results is no page to index, and it must not be framed or scripted.
     'X-Robots-Tag': 'noindex, follow',
@@ -2024,6 +2350,9 @@ const server = createServer((req, res) => {
       return sendDoc(req, res, serverCard(publicOrigin(req)), 'application/mcp-server-card+json')
     if (url === '/.well-known/ai-catalog.json') return sendDoc(req, res, aiCatalog(publicOrigin(req)), 'application/ai-catalog+json')
     if ((url === '/search' || url === '/search/') && req.method !== 'OPTIONS') return sendSearch(req, res)
+    // 1.8.0: the same page in the language of an edition, where the table of names is there to speak it.
+    const edition = /^\/(de|es|fr|it|ja|ko|pl|pt)\/search\/?$/.exec(url)
+    if (edition && req.method !== 'OPTIONS' && speaks(edition[1])) return sendSearch(req, res, edition[1])
   }
   if (url !== '/mcp' && url !== '/') return send(res, 404, { error: 'not found — MCP endpoint is /mcp' })
   if (req.method === 'OPTIONS') return send(res, 204, undefined)

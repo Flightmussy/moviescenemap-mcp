@@ -35,7 +35,10 @@ is marked deprecated there and names this one.
   card and at the two open data files;
 - a search page for readers and assistants that have only a web address to go by:
   `https://moviescenemap.com/search/?q=Skyfall`. It gives the production that bears the name with its recorded
-  places, each kind of evidence under its own heading, then other productions and places.
+  places, each kind of evidence under its own heading, then other productions and places. Since 1.8.0 the same
+  page answers in German, Spanish, French, Italian, Japanese, Korean, Polish and Portuguese under
+  `/de/search/?q=`, `/es/search/?q=`, `/fr/search/?q=`, `/it/search/?q=`, `/ja/search/?q=`, `/ko/search/?q=`,
+  `/pl/search/?q=` and `/pt/search/?q=`, with the names that edition of the site shows and links to its pages.
 
 **Protocol.** Two eras on one endpoint (since 1.4.0). The handshake revisions
 2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25: a client opens with
@@ -119,6 +122,18 @@ This is the part worth reading before wiring it into anything that writes prose.
 **A place is not a scene.** P915 records that a production filmed at a place and stops there. Which scene was shot where is not in the data and must not be inferred from it.
 
 **Three kinds of evidence, never merged.** Most links are Wikidata statements. Some are places named in a production's English Wikipedia *Filming* section, or a setting category its editors filed it under; those arrive in their own fields, labelled with the exact article and section they were read from. Say "per Wikipedia" when you repeat one. And since 1.3.0 some are places that only a published source names, such as a newspaper, a film office or a film archive: those arrive in `published_places` (for a production) and `filmed_here_per_published_sources` (for a place), each with its sources beside it (publisher, kind of record, link). Say "per" and the publisher when you repeat one.
+
+**Nine languages.** Since 1.8.0 a title or a place can be written as the German, Spanish, French, Italian,
+Japanese, Korean, Polish or Portuguese edition of the site shows it: `Der Pate`, `Le Parrain`, `El padrino` and
+`ゴッドファーザー` all find *The Godfather*, and `Eiffelturm` finds the Eiffel Tower. Six tools take an optional
+`language` (`de`, `es`, `fr`, `it`, `ja`, `ko`, `pl`, `pt`): each production and place of the answer then also
+carries `local_name`, the name that edition shows, a production `also_known_as` where its readers know it under
+further titles, and the links to pages of the site lead to that edition. Without `language` an answer is what it
+was. The names are in `names-i18n.json` beside the server (7.5 MB): for each language the title of the Wikipedia
+article in it, else a checked Wikidata label, exactly what the site's editions show. A copy that runs without the
+file answers in English only, as 1.7.0 did. One limit: the Portuguese Wikipedia keeps the original title for most
+films, so Brazilian and Portuguese release titles are known for about 5,000 productions, against 13,000 to 25,000
+in each of the other languages.
 
 **A name is matched forgivingly, a year is not.** Accents, case and punctuation are set aside, so `winters bone`
 finds *Winter's Bone* and `spider man` finds *Spider-Man*. A year after a title (`dune 1984`) picks the production

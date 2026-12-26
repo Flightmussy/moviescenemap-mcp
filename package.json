@@ -1,6 +1,6 @@
 {
   "name": "moviescenemap-mcp",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "MCP server for Movie Scene Map: where films and series were shot, and where games, anime and manga are set. Read only, built from Wikidata.",
   "type": "module",
   "bin": {
@@ -10,7 +10,8 @@
   "files": [
     "server.mjs",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "names-i18n.json"
   ],
   "engines": {
     "node": ">=18"
